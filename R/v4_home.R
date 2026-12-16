@@ -588,7 +588,14 @@ v4_fit_trials_table <- function(t) {
 V4_TRANSFER_SCOPE <- v4_transfer_scope()
 
 # What the main list answers, shown under it and in its download (review P2.2, 2026-12-16).
+# When the prescription-level late limit also covers an organ (decision of 2026-12-16 on the internal
+# review): with the same fraction f of the prescription dose in both plans, the organ's late BED change
+# f*dD + f^2*dQ/(a/b) is convex in f on [0, 1] when dQ > 0, so it is at most max(0, the prescription
+# change). With a larger fraction in the new plan it can exceed the limit (tests/testthat/test_v47_aria_review.R).
+LATE_COVERAGE_NOTE <- paste("The late limit also holds for an organ that receives the same fraction of the prescription dose",
+                            "in both plans, but not for one that receives a larger fraction in the new schedule's plan.")
 MAIN_LIST_SCOPE <- paste("These schedules meet prescription-level model criteria. The list does not use organ doses.",
+                         LATE_COVERAGE_NOTE,
                          "Check a candidate against a matched plan and the relevant target and organ constraints.",
                          "No patient toxicity probability is estimated.")
 

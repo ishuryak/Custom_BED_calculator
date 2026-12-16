@@ -37,14 +37,15 @@ Igor Shuryak asked on 16 December 2026 to "analyze, check and implement this rev
 
 **Versions.** The app version is now 4.7.0 and the organ rules version is 3.2. Deterministic percent-of-prescription organ searches give identical results under rules 3.1 and 3.2, so a 3.1 search still replays (`OAR_REPLAYABLE_VERSIONS`). The 3.2 changes affect DVH-based rows and labels, which no search uses. This compatibility decision was made during implementation, following the review's guidance that an updated DVH interpretation need not invalidate unchanged percent-only searches.
 
+**Late coverage (decided by Igor Shuryak on 16 December 2026, "as you recommend").** One sentence under the main list, in its ZIP README and in the user guide says that the late limit also holds for an organ receiving the same fraction of the prescription dose in both plans, but not for one receiving a larger fraction in the new schedule's plan. The first half follows because the organ's late BED change, f ΔD + f² ΔQ/(α/β), is convex in f on [0, 1] when ΔQ > 0, so it is at most the larger of 0 and the prescription change. The test checks this for all 69 listed schedules.
+
 ## Held back, and why
 
 - **Packaged trial-table columns (review section 5).** Adding technique and observation columns to `draws/early_fit_trials.csv` changes the package hash, so it needs the controlled exporter, verified inputs and a new `EARLY_FIT_EQUIVALENT_PACKAGES` entry (review section 9). The dialog caveat delivers the same information without touching the package.
 - **Elective dose-level display (review section 6).** It needs a confirmed map of targets to prescriptions.
 - **Explicit % to Gy conversion button, a forced choice between source-plan review and projection, and a link to the Organs at risk page that keeps the evaluated regimen (P1.2, P2.2).** These are interface additions beyond the defects. The projection is labeled instead of forced.
-- **A sentence on the common-factor condition in the global BED explanation.** This is wording for the main page, left for Igor's decision.
 - **Corrections to the 4 December note to the data supplier, and the data request (review sections 2 and 8).** These are outside the code, for Igor.
 
 ## Verification
 
-The tests are in `tests/testthat/test_v47_aria_review.R` (31 tests). On an exported copy of the unchanged revision `db3ce2c`, 28 of them fail. The other 3 are positive controls that pass both before and after: an organ-free search, a valid two-structure file and the library-uniqueness guard. With the change, all 31 pass. Suite totals, mutation checks and the combined smoke check are in `docs/FIXES.md`.
+The tests are in `tests/testthat/test_v47_aria_review.R` (32 tests). On an exported copy of the unchanged revision `db3ce2c`, 29 of them fail. The other 3 are positive controls that pass both before and after: an organ-free search, a valid two-structure file and the library-uniqueness guard. With the change, all 32 pass. Suite totals, mutation checks and the combined smoke check are in `docs/FIXES.md`.

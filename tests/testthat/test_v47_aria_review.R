@@ -370,3 +370,23 @@ test_that("P1.1: a migrated (reanalyzed) organ-limited file records the current 
   set_mandible_20(root, "54.6")
   expect_error(in_dir(root, rerun_scenario(mig)), "constraint library")
 })
+
+# --- Decision 1 (2026-12-16): the main list says when its late limit also covers an organ ------------
+
+test_that("Late coverage: the note is on the main list, and its claim holds for every listed schedule", {
+  expect_true(grepl(LATE_COVERAGE_NOTE, MAIN_LIST_SCOPE, fixed = TRUE))
+  expect_match(LATE_COVERAGE_NOTE, "same fraction of the prescription dose in both plans")
+  expect_match(LATE_COVERAGE_NOTE, "but not for one that receives a larger fraction")
+  ab <- 3; std <- bed_late(35, 2, ab); lim <- 5
+  g <- v4_regimens(default_params())$rows
+  expect_gt(nrow(g), 0)
+  organ <- function(m, d, f) bed_late(m, f * d, ab)
+  for (f in seq(0.05, 1, by = 0.05)) {     # same fraction in both plans: within the limit for every listed schedule
+    delta <- organ(g$m, g$d, f) - organ(35, 2, f)
+    expect_true(all(delta <= pmax(0, bed_late(g$m, g$d, ab) - std) + 1e-9), info = f)
+    expect_true(all(delta <= lim + 1e-9), info = f)
+  }
+  # a larger fraction in the new plan: 0.65 of 55 Gy in 20 vs 0.5 of 70 Gy in 35 gives +10.38 Gy3
+  expect_equal(organ(20, 2.75, 0.65) - organ(35, 2, 0.5), 10.384375, tolerance = 1e-9)
+  expect_gt(organ(20, 2.75, 0.65) - organ(35, 2, 0.5), lim)
+})
