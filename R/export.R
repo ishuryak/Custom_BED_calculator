@@ -419,6 +419,12 @@ migrate_scenario <- function(sc) {
   } else if (!eq %in% c("2.2", EQUATION_VERSION)) {
     replay_fail("equation version '", eq, "' cannot be migrated.")
   }
+  # A reanalysis under the current rules uses the current organ library: record which one, so the
+  # migrated file replays only with it (review P1.1, 2026-12-16).
+  if (is.list(sc$search$oar)) {
+    sc$search$oar$constraints_sha256 <- attr(load_constraints(), "sha256")
+    filled <- c(filled, "search$oar$constraints_sha256 = the current organ library (reanalysis)")
+  }
   old_id <- if (!is.null(sc$scenario_id)) as.character(sc$scenario_id) else NA_character_
   from <- list(schema_version = schema, app_version = sc$app_version, equation_version = eq,
                selection_version = if (is.na(sel)) NULL else sel, scenario_id = old_id,

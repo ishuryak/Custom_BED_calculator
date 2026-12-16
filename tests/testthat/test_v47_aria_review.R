@@ -355,3 +355,18 @@ test_that("P1.1 in the app: the candidate and uncertainty downloads record the l
     expect_identical(su$oar$constraints_sha256, sha_file(lib_path))
   })
 })
+
+test_that("P1.1: a migrated (reanalyzed) organ-limited file records the current library and then replays only with it", {
+  root <- scratch_root()
+  sc <- saved_scenario(root)
+  sc$search$oar$constraints_sha256 <- NULL
+  sc$schema_version <- "2"; sc$selection_version <- "2.6"; sc$equation_version <- "2.2"
+  set_mandible_20(root, "52.0")                       # the library changed since the file was written
+  mig <- in_dir(root, migrate_scenario(sc))
+  expect_identical(mig$search$oar$constraints_sha256, sha_file(file.path(root, "data", "oar_constraints.csv")))
+  expect_true(any(grepl("constraints_sha256", mig$migration$defaults_filled)))
+  mig <- jsonlite::fromJSON(scenario_json(mig), simplifyVector = TRUE)
+  expect_equal(NROW(attr(in_dir(root, rerun_scenario(mig)), "feasible")), 0)   # reanalyzed under 52.0 Gy: nothing qualifies
+  set_mandible_20(root, "54.6")
+  expect_error(in_dir(root, rerun_scenario(mig)), "constraint library")
+})
