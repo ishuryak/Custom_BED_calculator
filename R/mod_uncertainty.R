@@ -103,7 +103,7 @@ unc_server <- function(id, settings, oar_policy) {
     oar_fun <- reactive({
       pol <- oar_policy()
       if (is.null(pol)) return(NULL)
-      oar_draw_checker(load_constraints(), pol$percents, pol$library)
+      oar_draw_checker(if (is.null(pol$lib)) load_constraints() else pol$lib, pol$percents, pol$library)
     })
 
     one <- reactive({

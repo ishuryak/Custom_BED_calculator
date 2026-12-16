@@ -98,6 +98,19 @@ constants:
       - "R/uncertainty.R:@nrow\\(dr\\) == 4000"
       - "tools/early_tox/export_fit_for_app.py:@if len\\(rows\\) != 4000"
     tolerance: 0
+  early_fit_primary_evaluable:
+    value: 6042
+    provenance: derived
+    why: >
+      Evaluable participants in the primary trial set of the early-toxicity fit
+      (22 families, 51 arms), summed over data/early_tox/outcomes.csv for the
+      primary rows of endpoint_mapping.csv. The exporter's primary profile and
+      the technique caveat of the trials dialog (review of 2026-12-16) both
+      quote it. The exporter's copy is checked against the fitted package by
+      its own tests; tests/testthat/test_v47_aria_review.R recomputes the
+      caveat's counts from the coded data.
+    sites:
+      - "R/v4_home.R:@all_patients = 6042"
   search_draws:
     value: 1000
     provenance: design

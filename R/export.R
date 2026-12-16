@@ -313,7 +313,7 @@ check_inputs <- function(sc) {
   }
   if (!is.null(s$oar)) {
     o <- s$oar
-    if (!identical(as.character(o$oar_version), OAR_VERSION))
+    if (!as.character(o$oar_version)[1] %in% OAR_REPLAYABLE_VERSIONS || length(o$oar_version) != 1)
       replay_fail("its organ limits were applied under organ rules ",
                   if (is.null(o$oar_version)) "3.0" else as.character(o$oar_version)[1],
                   ". This calculator applies organ rules ", OAR_VERSION,
@@ -323,7 +323,9 @@ check_inputs <- function(sc) {
     pct <- tryCatch(validate_oar_percents(o$percents), error = function(e) replay_fail(conditionMessage(e)))
     if (length(pct) == 0) replay_fail("the organ limits were recorded as applied but name no organ dose.")
     ab <- c(cord = check_num(o$ab$cord, "oar ab cord", 0.01, 100), oar = check_num(o$ab$oar, "oar ab", 0.01, 100))
-    args$oar_check <- build_oar_check(load_constraints(), pct, lib_name, ab)
+    lib <- load_constraints()
+    check_constraint_library(o, sc$code, attr(lib, "sha256"))
+    args$oar_check <- build_oar_check(lib, pct, lib_name, ab)
   }
   n <- grid_size(ref$d, mr, args$d_step, args$d_max)
   if (n > MAX_GRID_ROWS)
@@ -551,7 +553,8 @@ uncertainty_scenario <- function(s, variant, tox_source, search = NULL, oar = NU
                     ab = list(cord = organ_ab[["cord"]], oar = organ_ab[["oar"]]),
                     organ_ab_used = if (identical(tox_source, "fixed")) "fixed: the Organs at risk tab's values" else
                       "drawn from the toxicity prior (ab_cord, ab_oar); the tab's values are not used",
-                    oar_version = OAR_VERSION, constraints_sha256 = constraints_sha256()),
+                    oar_version = OAR_VERSION,
+                    constraints_sha256 = if (is.null(oar$constraints_sha256)) constraints_sha256() else oar$constraints_sha256),
              uncertainty = list(
                variant = variant,
                draws = lapply(f, function(x) list(file = x, sha256 = man$files[[x]]$sha256, n_draws = man$files[[x]]$n_draws)),
@@ -572,6 +575,27 @@ uncertainty_scenario <- function(s, variant, tox_source, search = NULL, oar = NU
   sc$scenario_id <- substr(digest::digest(enc2utf8(as.character(scenario_json(canonicalize(sc), FALSE))),
                                           algo = "sha256", serialize = FALSE), 1, 12)
   sc
+}
+
+# Replay may use the organ constraint library only if it is byte for byte the one the search used
+# (review P1.1, 2026-12-16). Files from 4.7.0 on record its SHA-256 with the applied organ settings.
+# An older file is accepted only through its own code record: the per-file hash of
+# data/oar_constraints.csv, taken when the app loaded, with no change on disk since. Anything else
+# (no hash, a different hash, or files changed after loading) is refused, with the way to reanalyze.
+check_constraint_library <- function(o, code, current) {
+  how <- paste(" Exact replay needs the library the search used. To reanalyze with the current library,",
+               "run the search again in the app (the result may differ).")
+  if (!is.null(o$constraints_sha256)) {
+    if (!identical(as.character(o$constraints_sha256), current))
+      replay_fail("the organ constraint library differs from the one recorded with the search (SHA-256).", how)
+    return(invisible(TRUE))
+  }
+  rec <- code$files[["data/oar_constraints.csv"]]
+  if (is.null(rec) || !identical(code$changed_since_load, FALSE))
+    replay_fail("the file does not identify the organ constraint library its search used.", how)
+  if (!identical(as.character(rec), current))
+    replay_fail("the organ constraint library differs from the one recorded in the file's code record (SHA-256).", how)
+  invisible(TRUE)
 }
 
 constraints_sha256 <- function(path = file.path("data", "oar_constraints.csv")) {
@@ -664,7 +688,8 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
   oar <- NULL
   if (check_flag(o$applied, "oar applied")) {
     lib_name <- check_choice(o$library, "oar library", c("QUANTEC", "HYHOPE"))
-    if (!identical(as.character(o$oar_version), OAR_VERSION)) replay_fail("organ rules version '", o$oar_version, "' is not ", OAR_VERSION, ".")
+    if (length(o$oar_version) != 1 || !as.character(o$oar_version) %in% OAR_REPLAYABLE_VERSIONS)
+      replay_fail("organ rules version '", o$oar_version, "' is not one of ", paste(OAR_REPLAYABLE_VERSIONS, collapse = ", "), ".")
     if (!identical(o$constraints_sha256, constraints_sha256())) replay_fail("the organ constraint library differs from the one recorded (SHA-256).")
     pct <- tryCatch(validate_oar_percents(o$percents), error = function(e) replay_fail(conditionMessage(e)))
     if (length(pct) == 0) replay_fail("the organ limits were recorded as applied but name no organ dose.")

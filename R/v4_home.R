@@ -587,7 +587,29 @@ v4_fit_trials_table <- function(t) {
 }
 V4_TRANSFER_SCOPE <- v4_transfer_scope()
 
+# What the main list answers, shown under it and in its download (review P2.2, 2026-12-16).
+MAIN_LIST_SCOPE <- paste("These schedules meet prescription-level model criteria. The list does not use organ doses.",
+                         "Check a candidate against a matched plan and the relevant target and organ constraints.",
+                         "No patient toxicity probability is estimated.")
+
 # --- Early-toxicity research option (version 4.6): the trials of the fit and how it was made ---
+
+# Treatment technique and observation of the primary trials of the fit, from the coded trial data
+# (data/early_tox; review of 2026-12-16, section 5). Checked against those files by
+# tests/testthat/test_v47_aria_review.R, so a change to the coded data cannot leave this text stale.
+EARLY_FIT_TECHNIQUE_COUNTS <- list(imrt_families = 5, imrt_arms = 10, imrt_patients = 311,
+                                   all_patients = 6042,
+                                   all_families = 22,
+                                   adequate_families = 2, adequate_arms = 5, adequate_patients = 255, adequate_imrt = 0)
+early_fit_technique_caveat <- function(k = EARLY_FIT_TECHNIQUE_COUNTS) {
+  sprintf(paste("Technique: %d of %d primary trials (%d arms, %s of %s evaluable patients) state IMRT or VMAT;",
+                "the others do not state the technique, which is not the same as 2D or 3D. Observation: %d trials",
+                "(%d arms, %d patients) document follow-up to at least 4 weeks after radiotherapy with no gap over",
+                "3 weeks, and none of them used IMRT or VMAT. Transfer of the fit to current VMAT practice is therefore",
+                "unverified."),
+          k$imrt_families, k$all_families, k$imrt_arms, format(k$imrt_patients, big.mark = ","),
+          format(k$all_patients, big.mark = ","), k$adequate_families, k$adequate_arms, k$adequate_patients)
+}
 
 EARLY_FIT_TRIALS_FILE <- "early_fit_trials.csv"
 
@@ -639,7 +661,7 @@ early_fit_trials_dialog <- function(fit, dir = DRAWS_DIR) {
   }
   list(ok = TRUE, t = t,
        title = sprintf("Trials used for the early-toxicity fit (%d trials, %d arms)", length(unique(fitted$trial)), nrow(fitted)),
-       body = tagList(intro, section("fitted", "Trials the model was fitted to"),
+       body = tagList(intro, p(class = "small", early_fit_technique_caveat()), section("fitted", "Trials the model was fitted to"),
                       section("sensitivity check only", "Sensitivity checks only (not in the main fit)"),
                       section("external benchmark (never fitted)", "External benchmark (never fitted)")))
 }

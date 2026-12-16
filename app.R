@@ -475,6 +475,7 @@ v4_home <- function() {
           actionButton("home_how_fitted", FITTED_PAGE, class = "btn-outline-primary btn-sm",
                        title = "What was fitted, the priors, the sampling and its checks, and how the samples are used")))),
     DTOutput("home_table", fill = FALSE),
+    p(class = "v4-hint v4-scope", MAIN_LIST_SCOPE),
     uiOutput("home_footnotes"),
     uiOutput("home_detail"),
     uiOutput("home_plot_ui"),
@@ -1400,13 +1401,16 @@ server <- function(input, output, session) {
                                    paste(OAR_ORGANS$label[match(miss, OAR_ORGANS$key)], collapse = ", "),
                                    if (length(miss) > 1) "have" else "has", o$library,
                                    if (length(miss) > 1) "those doses" else "its dose")))
-    list(library = o$library, percents = o$percents, ab = o$ab, coverage = oar_coverage(lib, o$percents, o$library))
+    # The library actually read is kept with its SHA-256, so the searches, the uncertainty page and every
+    # export use and record the same rules (review P1.1, 2026-12-16).
+    list(library = o$library, percents = o$percents, ab = o$ab, coverage = oar_coverage(lib, o$percents, o$library),
+         lib = lib, constraints_sha256 = attr(lib, "sha256"))
   })
   unc_server("unc", settings, oar_policy)
   oar_search <- reactive({
     pol <- oar_policy()
     if (is.null(pol)) return(NULL)
-    build_oar_check(load_constraints(), pol$percents, pol$library, pol$ab)
+    build_oar_check(pol$lib, pol$percents, pol$library, pol$ab)
   })
 
   output$banner <- renderUI({
@@ -1493,7 +1497,12 @@ server <- function(input, output, session) {
         rows <- rbind(rows, data.frame(
           Quantity = ifelse(mean_m, sprintf("%s, mean physical dose (Gy)", o$organ),
                             sprintf("%s, maximum EQD2 (Gy, α/β %g)", o$organ, o$ab)),
-          `This regimen` = ifelse(is.na(o$planned_physical), "", sprintf("%.1f", ifelse(mean_m, o$planned_physical, o$planned_eqd2))),
+          # A DVH-based value is an interval (review P1.4): show both bounds in the compared quantity.
+          `This regimen` = ifelse(is.na(o$planned_physical), "",
+            ifelse(!is.na(o$planned_lo) & o$planned_lo != o$planned_hi,
+                   sprintf("%.2f to %.2f (DVH resolution)", ifelse(mean_m, o$planned_lo, eqd2_physical(o$planned_lo, r$m, o$ab)),
+                           ifelse(mean_m, o$planned_hi, eqd2_physical(o$planned_hi, r$m, o$ab))),
+                   sprintf("%.1f", ifelse(mean_m, o$planned_physical, o$planned_eqd2)))),
           Comparison = "", d = "", u = "",
           `Limit and status` = paste0(
             ifelse(is.na(o$limit_physical), o$status,

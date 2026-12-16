@@ -95,6 +95,7 @@ main_readme <- function(sc, id) {
             sc$margins$tumor, sc$margins$early, sc$margins$late),
     sprintf("  %g-%g fractions, 5 a week from a Monday, doses above 2 Gy in %g Gy steps up to %g Gy.",
             min(sc$grid$m_range), max(sc$grid$m_range), sc$grid$d_step, sc$grid$d_max),
+    MAIN_LIST_SCOPE,
     "",
     "points.csv: every qualifying (fractions, dose) point at full precision: absolute BEDs (bed_*), changes",
     "  from the standard (d_*; NA where a model is not usable), qual_di / qual_dd, and support (share of the",

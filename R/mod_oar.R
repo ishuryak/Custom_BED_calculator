@@ -12,7 +12,14 @@ oar_ui <- function(id) {
         div(style = "min-width:15rem;", tags$label(class = "form-label", `for` = ns(paste0("v_", k)),
                                                    sprintf("%s (%s)", OAR_ORGANS$label[i],
                                                            if (OAR_ORGANS$metric[i] == "Dmax") "maximum" else "mean"))),
-        div(style = "width:9rem;", numericInput(ns(paste0("v_", k)), NULL, value = NA, min = 0, max = 500, step = 1)),
+        # Separate fields for % and Gy (review P1.2, 2026-12-16): a number typed in one unit is never
+        # read in the other. Each field shows its own unit.
+        conditionalPanel(sprintf("input['%s'] == 'percent'", ns("mode")),
+          div(style = "width:11rem; display:flex; align-items:center; gap:0.25rem;",
+              numericInput(ns(paste0("v_", k)), NULL, value = NA, min = 0, max = 200, step = 1), span("%"))),
+        conditionalPanel(sprintf("input['%s'] == 'gy'", ns("mode")),
+          div(style = "width:11rem; display:flex; align-items:center; gap:0.25rem;",
+              numericInput(ns(paste0("g_", k)), NULL, value = NA, min = 0, max = 500, step = 0.1), span("Gy"))),
         conditionalPanel(sprintf("input['%s'] == 'dvh'", ns("mode")),
           div(style = "width:14rem;", selectInput(ns(paste0("s_", k)), NULL, choices = c("(not assessed)" = "")))))
   })
@@ -55,9 +62,11 @@ oar_ui <- function(id) {
       uiOutput(ns("dvh_msg"))),
     h5("Organ doses"),
     helpText(textOutput(ns("unit_hint"), inline = TRUE)),
+    uiOutput(ns("gy_stale")),
     do.call(tagList, organ_inputs),
     checkboxInput(ns("use_in_search"),
                   "Also apply the entered organ limits in the custom search and on the Uncertainty page (% of prescription only)", FALSE),
+    uiOutput(ns("policy_note")),
     uiOutput(ns("context")),
     h5("Feasibility for the evaluated regimen"),
     div(style = "overflow-x:auto;", tableOutput(ns("table"))),
@@ -73,6 +82,35 @@ oar_server <- function(id, settings) {
     lib <- load_constraints()
     dvh <- reactiveVal(NULL)
     dvh_error <- reactiveVal(NULL)
+    # Gy doses describe one regimen: the one evaluated when they were last edited or confirmed. When the
+    # evaluated regimen changes they are not reused until confirmed (review P1.2, 2026-12-16).
+    reg_key <- function(r) sprintf("%d x %g Gy", as.integer(r$m), r$d)
+    gy_regimen <- reactiveVal(NULL)
+    # An observer must not stop the session while the app's settings are still incomplete.
+    tag_gy <- function() {
+      r <- tryCatch(settings()$regimen, error = function(e) NULL)
+      if (!is.null(r)) gy_regimen(reg_key(r))
+    }
+    observeEvent(lapply(OAR_ORGANS$key, function(k) input[[paste0("g_", k)]]), tag_gy(), ignoreInit = FALSE)
+    observeEvent(input$gy_confirm, tag_gy())
+    gy_entered <- function() any(vapply(OAR_ORGANS$key, function(k) {
+      v <- input[[paste0("g_", k)]]; !is.null(v) && length(v) == 1 && !(is.na(v) && !is.nan(v))
+    }, logical(1)))
+    gy_stale <- reactive(identical(input$mode, "gy") && gy_entered() && !is.null(gy_regimen()) &&
+                           !identical(gy_regimen(), reg_key(settings()$regimen)))
+    output$gy_stale <- renderUI({
+      if (!gy_stale()) return(NULL)
+      div(class = "alert alert-warning",
+          sprintf("The Gy doses below were entered for %s; the evaluated regimen is now %s. They are not used until you",
+                  gy_regimen(), reg_key(settings()$regimen)),
+          "re-enter them or confirm that they describe the new regimen.",
+          actionButton(session$ns("gy_confirm"), "They describe the new regimen", class = "btn-sm ms-2"))
+    })
+    output$policy_note <- renderUI({
+      if (isTRUE(input$use_in_search) && !identical(input$mode, "percent"))
+        div(class = "alert alert-warning", "Organ limits are not applied to the searches: they are applied only to doses",
+            "entered as % of the prescription. Switch to % to apply them, or untick the box.")
+    })
 
     observeEvent(input$dvh_file, {
       f <- input$dvh_file
@@ -85,8 +123,18 @@ oar_server <- function(id, settings) {
     })
     output$dvh_msg <- renderUI({
       if (!is.null(dvh_error())) return(div(class = "alert alert-danger", dvh_error()))
-      if (!is.null(dvh())) helpText(sprintf("Read %d structure%s: %s. Assign them to organs below.", length(dvh()),
-                                            if (length(dvh()) > 1) "s" else "", paste(names(dvh()), collapse = ", ")))
+      if (!is.null(dvh())) {
+        r <- settings()$regimen
+        sc <- if (is.numeric(input$dvh_total) && is.finite(input$dvh_total) && input$dvh_total > 0) r$m * r$d / input$dvh_total else NA
+        tagList(helpText(sprintf("Read %d structure%s: %s. Assign them to organs below.", length(dvh()),
+                                 if (length(dvh()) > 1) "s" else "", paste(names(dvh()), collapse = ", "))),
+                helpText(if (is.na(sc)) "Enter the source plan's prescription total dose." else if (isTRUE(all.equal(sc, 1)))
+                  sprintf("Source plan %g Gy, evaluated %g Gy: scale 1, a review of the source plan at %d fractions.",
+                          input$dvh_total, r$m * r$d, as.integer(r$m)) else
+                  sprintf(paste("Source plan %g Gy, evaluated %g Gy in %d fractions: doses multiplied by %.4f. This is a",
+                                "projection that assumes the plan scales with the prescription, not a measured plan."),
+                          input$dvh_total, r$m * r$d, as.integer(r$m), sc)))
+      }
     })
     output$unit_hint <- renderText(switch(input$mode,
       percent = "Enter each organ's maximum or mean dose as a percentage of the prescription total dose.",
@@ -106,13 +154,24 @@ oar_server <- function(id, settings) {
         if (input$mode == "dvh") {
           s <- input[[paste0("s_", k)]]
           if (is.null(dvh()) || is.null(s) || !nzchar(s) || is.null(dvh()[[s]])) next
-          validate(need(is.numeric(input$dvh_total) && input$dvh_total > 0, "Enter the plan's prescription dose."))
+          validate(need(is.numeric(input$dvh_total) && is.finite(input$dvh_total) && input$dvh_total > 0,
+                        "Enter the plan's prescription dose."))
           x <- dvh()[[s]]
           scale <- m * d / input$dvh_total
           out[[k]] <- list(mode = "dvh", value = data.frame(dose = x$dose * scale, volume = x$volume))
-        } else if (is.numeric(v) && length(v) == 1 && is.finite(v)) {
+        } else {
+          if (input$mode == "gy") v <- input[[paste0("g_", k)]]
+          # Blank (NA) is "not assessed"; a genuine 0 is a dose; anything else non-finite is refused
+          # with its reason, never dropped as if blank (review P1.2).
+          if (is.null(v) || (length(v) == 1 && is.na(v) && !is.nan(v))) next
+          lab <- OAR_ORGANS$label[OAR_ORGANS$key == k]
+          validate(need(is.numeric(v) && length(v) == 1 && is.finite(v),
+                        sprintf("%s: the dose must be a finite number.", lab)))
           validate(need(v >= 0 && v <= if (input$mode == "percent") 200 else 500,
-                        "Organ doses must be between 0 and 200% (or 500 Gy)."))
+                        sprintf("%s: organ doses must be between 0 and 200%% (or 500 Gy).", lab)))
+          if (input$mode == "gy")
+            validate(need(!gy_stale(), sprintf("The Gy doses were entered for %s; confirm or re-enter them for %s.",
+                                               gy_regimen(), reg_key(settings()$regimen))))
           out[[k]] <- list(mode = input$mode, value = v)
         }
       }
@@ -126,22 +185,31 @@ oar_server <- function(id, settings) {
     pretty <- function(t, m) {
       num <- function(x) ifelse(is.na(x), "", sprintf("%.1f", x))
       mean_m <- t$metric == "Dmean"
-      planned_phys <- ifelse(!is.na(t$planned_max_lo), sprintf("%.1f to %.1f (DVH bin)", t$planned_max_lo, t$planned_max_hi),
-                             num(t$planned_physical))
+      interval <- !is.na(t$planned_lo) & t$planned_lo != t$planned_hi
+      lim_phys <- t$limit_physical
+      planned_phys <- ifelse(interval, sprintf("%s to %s (%s)", fmt_dose(t$planned_lo, lim_phys), fmt_dose(t$planned_hi, lim_phys),
+                                               ifelse(mean_m, "bounds of the DVH mean", "DVH bin")),
+                             fmt_dose(t$planned_physical, lim_phys))
+      margin <- ifelse(!is.na(t$margin_gy), num(t$margin_gy),
+                       ifelse(is.na(t$margin_lo), "", sprintf("%.2f to %.2f", t$margin_lo, t$margin_hi)))
       data.frame(Organ = t$organ, Metric = ifelse(t$metric == "Dmax", "maximum", "mean"),
-                 `Source constraint` = ifelse(is.na(t$source), "none verified", t$source),
+                 `Source constraint` = ifelse(is.na(t$source), "none verified",
+                                              sprintf("%s [%s]", t$source, ifelse(t$rule_level == "per_protocol", "mandatory",
+                                                                                 gsub("_", " ", t$rule_level)))),
                  `Source metric and fractionation` = ifelse(is.na(t$source_metric), "",
                                                             sprintf("%s; %s", t$source_metric, t$source_fractionation)),
                  `Compared as` = ifelse(is.na(t$basis), "", t$basis),
                  `α/β (Gy)` = sprintf("%g", t$ab),
                  `Limit, EQD2 (Gy)` = num(t$limit_eqd2),
                  `Limit, physical (Gy)` = ifelse(is.na(t$limit_physical), "",
-                                                 sprintf("%s%.1f %s", t$operator, t$limit_physical,
+                                                 sprintf("%s%s %s", t$operator, fmt_dose(t$limit_physical, t$limit_physical),
                                                          ifelse(mean_m, "(source fractionation)", "(converted to this regimen)"))),
                  `Planned, physical (Gy)` = planned_phys,
                  `Planned, EQD2 (Gy)` = ifelse(mean_m & !is.na(t$planned_eqd2), paste(num(t$planned_eqd2), "(illustration)"), num(t$planned_eqd2)),
-                 `Margin (Gy, in the compared quantity)` = num(t$margin_gy),
-                 Status = t$status, `Over the α/β range` = t$flip, Notes = t$flags,
+                 `Margin (Gy, in the compared quantity)` = margin,
+                 Status = t$status,
+                 `HYHOPE numerical band (if metrics match)` = ifelse(is.na(t$protocol_band), "", t$protocol_band),
+                 `Over the α/β range` = t$flip, Notes = t$flags,
                  check.names = FALSE)
     }
     coverage <- reactive({
@@ -151,9 +219,11 @@ oar_server <- function(id, settings) {
     output$context <- renderUI({
       r <- settings()$regimen
       div(class = "alert alert-light", style = "padding:0.5rem 0.75rem;",
-          sprintf("Evaluated regimen: %d × %g Gy (%g Gy) in %g days. Constraint source: %s. %s α/β: %g Gy (cord, brainstem), %g Gy (other organs), the HYPNO assumptions.",
+          sprintf("Evaluated regimen: %d × %g Gy (%g Gy) in %g days. Constraint source: %s. %s α/β: %g Gy (cord, brainstem), %g Gy (other organs), %s.",
                   r$m, r$d, r$m * r$d, r$T, OAR_LIBRARY_META[[input$library]]$version,
-                  OAR_LIBRARY_META[[input$library]]$scope, ab()[["cord"]], ab()[["oar"]]))
+                  OAR_LIBRARY_META[[input$library]]$scope, ab()[["cord"]], ab()[["oar"]],
+                  if (isTRUE(all.equal(unname(ab()), c(2, 3)))) "the HYPNO assumptions" else
+                    "set on this page (HYPNO used 2 and 3 Gy)"))
     })
     output$table <- renderTable(pretty(tab(), settings()$regimen$m), striped = TRUE, bordered = TRUE)
     output$binding <- renderUI({
@@ -162,15 +232,23 @@ oar_server <- function(id, settings) {
       unver <- t$organ[t$entered & is.na(t$source)]
       unver_txt <- if (length(unver)) helpText(sprintf("Not assessed: %s %s no verified constraint in this library.",
                                                        paste(unver, collapse = ", "), if (length(unver) > 1) "have" else "has"))
-      if (!any(t$binds_first)) {
+      if (!any(t$entered & !is.na(t$source))) {
         return(tagList(helpText(if (any(t$entered)) "No entered organ has a verified constraint in this library, so nothing is assessed." else
           "No organ dose is entered, so nothing is assessed."), unver_txt, cov))
       }
+      counts <- helpText(oar_count_text(t, coverage()))
+      if (!any(t$binds_first))
+        return(tagList(helpText("No single organ can be named as binding first: a DVH-based margin is an interval that",
+                                "overlaps another organ's margin."), counts, unver_txt, cov))
       b <- t[t$binds_first, ]
       lim <- if (b$metric == "Dmean") b$limit_physical else b$limit_eqd2
-      tagList(helpText(sprintf("Binds first: %s, with a margin of %.1f Gy (%s, %.0f%% of its limit).",
-                               b$organ, b$margin_gy, if (b$metric == "Dmean") "physical mean" else sprintf("EQD2 under α/β %g Gy", b$ab),
-                               100 * b$margin_gy / lim)), unver_txt, cov)
+      what <- if (b$metric == "Dmean") "physical mean" else sprintf("EQD2 under α/β %g Gy", b$ab)
+      txt <- if (b$margin_lo == b$margin_hi)
+        sprintf("Binds first: %s, with a margin of %.1f Gy (%s, %.0f%% of its limit).", b$organ, b$margin_lo, what,
+                100 * b$margin_lo / lim) else
+        sprintf("Binds first: %s, with a margin between %.2f and %.2f Gy (%s; DVH resolution).", b$organ,
+                b$margin_lo, b$margin_hi, what)
+      tagList(helpText(txt), counts, unver_txt, cov)
     })
     output$bench <- renderTable({
       validate(need(input$mode == "percent", "Enter organ doses as % of the prescription to compare regimens."))
@@ -201,6 +279,7 @@ oar_server <- function(id, settings) {
                  sprintf("# Library %s; alpha/beta cord %g Gy, other %g Gy. Organ rules %s. Maxima are compared as EQD2; mean-dose limits as physical means (EQD2 for illustration only). Status is not a statement of safety.",
                          OAR_LIBRARY_META[[input$library]]$version, ab()[["cord"]], ab()[["oar"]], OAR_VERSION),
                  paste("#", oar_coverage_text(coverage())),
+                 paste("#", oar_count_text(t, coverage())),
                  "# Uploaded DVH content is not included in this file.")
         writeLines(hdr, file)
         suppressWarnings(utils::write.table(t, file, sep = ",", row.names = FALSE, append = TRUE))

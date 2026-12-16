@@ -22,16 +22,27 @@
 #   midpoint; a bin that straddles the limit is "indeterminate".
 # - An entered organ without a verified constraint is never a pass.
 
-OAR_VERSION <- "3.1"
+# Version 3.2 (internal review of 2026-12-16, P1.1-P1.4 and P2.1): the constraint library's SHA-256 is
+# recorded with every applied search and enforced on replay; a DVH mean, like a maximum, is an
+# interval and a status is definite only when both bounds agree; structured status classes; rule ID,
+# level and HYHOPE numerical bands are carried with each row. Percent-of-prescription searches give
+# the same results under 3.1 and 3.2, so 3.1 searches still replay (OAR_REPLAYABLE_VERSIONS).
+OAR_VERSION <- "3.2"
+OAR_REPLAYABLE_VERSIONS <- c("3.1", "3.2")
 NEAR_FRACTION <- 0.05          # "within 5% of" the converted limit
 LQ_POINT_DOSE_FLAG_GY <- 5     # dose per fraction above which a point-dose conversion is flagged
 
+# The library is parsed from the same bytes whose SHA-256 is attached (attribute "sha256"), so the
+# digest recorded with a result names exactly the rules that produced it (review P1.1, 2026-12-16).
 load_constraints <- function(path = file.path("data", "oar_constraints.csv")) {
-  x <- utils::read.csv(path, stringsAsFactors = FALSE, encoding = "UTF-8")
+  bytes <- readBin(path, "raw", n = file.size(path))
+  txt <- rawToChar(bytes); Encoding(txt) <- "UTF-8"
+  x <- utils::read.csv(text = sub("^\ufeff", "", txt), stringsAsFactors = FALSE, encoding = "UTF-8")
   stopifnot(all(c("id", "organ", "metric", "limit_gy", "limit_lo_gy", "n_fractions", "level",
                   "ab_class", "library", "source_short", "page", "quote", "operator", "scope_note") %in% names(x)))
   x$scope_note[is.na(x$scope_note)] <- ""
   stopifnot(all(x$operator %in% c("<", "\u2264")))
+  attr(x, "sha256") <- digest::digest(bytes, algo = "sha256", serialize = FALSE)
   x
 }
 
@@ -145,9 +156,13 @@ validate_dvh <- function(dose, volume, unit = NA, name = "The DVH") {
   if (any(diff(dose) <= 0)) fail("doses must increase from row to row (no repeated or unordered doses).")
   if (any(diff(volume) > 1e-9 * max(1, max(volume)))) stop("A cumulative DVH must not increase with dose.", call. = FALSE)
   if (volume[1] <= 0) fail("the total volume must be positive.")
-  if (volume[length(volume)] > 1e-6 * volume[1])
+  # Any positive residual volume leaves a dose tail beyond the last row, so no finite maximum (review P1.3).
+  if (volume[length(volume)] != 0)
     fail(sprintf("the curve ends at %g (not zero volume), so its maximum dose is unknown. Export the full curve.",
                  volume[length(volume)]))
+  if (identical(unit, "cc") && dose[1] != 0)
+    fail(sprintf(paste("a cc DVH must start at 0 Gy, where it gives the structure's total volume; this one starts",
+                       "at %g Gy, so the total volume is unknown. Export the full curve from 0 Gy."), dose[1]))
   if (identical(unit, "%") && abs(volume[1] - 100) > 0.5)
     fail(sprintf("a %% DVH must start at 100%% of the structure; this one starts at %g%%.", volume[1]))
   if (max(dose) > DVH_MAX_DOSE_GY) fail(sprintf("doses above %g Gy: check the dose unit (Gy or cGy).", DVH_MAX_DOSE_GY))
@@ -173,7 +188,10 @@ cumulative_to_differential <- function(dose, volume) {
 dvh_means <- function(diff_dvh, n, ab) {
   w <- diff_dvh$volume / sum(diff_dvh$volume)
   top <- which.max(diff_dvh$hi)
+  # The mean lies between the volume-weighted lower and upper bin edges (review P1.4): the midpoint is
+  # one value inside that interval, not the mean itself.
   list(mean_dose = sum(w * diff_dvh$dose),
+       mean_lo = sum(w * diff_dvh$lo), mean_hi = sum(w * diff_dvh$hi),
        mean_eqd2 = sum(w * eqd2_physical(diff_dvh$dose, n, ab)),
        max_lo = diff_dvh$lo[top], max_hi = diff_dvh$hi[top])
 }
@@ -214,12 +232,18 @@ parse_dvh_eclipse <- function(lines) {
     name <- gsub("\\s+", " ", trimws(sub("^\\s*Structure\\s*:", "", blk[1])))
     # The table header names both columns; metadata lines such as "Max Dose [cGy]: ..." do not.
     h <- grep("Dose \\[c?Gy\\].*Volume \\[", blk)
-    if (length(h) == 0) next
     # A blank or repeated structure name is refused before anything is stored (review F01 of
-    # 2026-10-26): a second block of the same name used to replace the first silently.
+    # 2026-10-26): a second block of the same name used to replace the first silently. Names that
+    # differ only in case or spacing are the same structure (review P1.3, 2026-12-16).
     if (!nzchar(name)) stop("Line ", starts[k], ": the structure has no name.")
-    if (name %in% names(out))
-      stop("Structure '", name, "' appears more than once (lines ", first_line[[name]], " and ", starts[k],
+    # Every advertised structure must have its table: a block whose header is not recognized used to
+    # be skipped, leaving the other structures to load as if the file were complete (review P1.3).
+    if (length(h) == 0)
+      stop("Structure '", name, "' (line ", starts[k], "): no dose and volume table header was recognized. ",
+           "Export each structure with a 'Dose [Gy]' or 'Dose [cGy]' column and a 'Volume [%]' or 'Volume [cm\u00b3]' column.")
+    seen <- match(tolower(name), tolower(names(out)))
+    if (!is.na(seen))
+      stop("Structure '", name, "' appears more than once (lines ", first_line[[names(out)[seen]]], " and ", starts[k],
            "). Export each structure once, or rename one of them.")
     first_line[[name]] <- starts[k]
     hdr <- blk[h[1]]
@@ -239,11 +263,12 @@ parse_dvh_eclipse <- function(lines) {
     for (i in seq_along(rows)) {
       tok <- strsplit(trimws(rows[i]), "\\s+")[[1]]
       v <- suppressWarnings(as.numeric(tok))
+      # Messages give the line number, never the line's content (review P1.3): a malformed line can hold anything.
       if (length(tok) < 2 || any(is.na(v)) || any(!is.finite(v)))
-        stop("Structure '", name, "', line ", line_no[i], ": not a row of finite numbers ('", trimws(rows[i]), "').")
+        stop("Structure '", name, "', line ", line_no[i], ": not a row of finite numbers.")
       if (length(tok) != n_fields)
         stop("Structure '", name, "', line ", line_no[i], ": ", length(tok), " fields where the column header has ",
-             n_fields, " fields ('", trimws(rows[i]), "').")
+             n_fields, " fields.")
     }
     if (length(rows) < 2) stop("Structure '", name, "': fewer than two DVH rows.")
     num <- matrix(as.numeric(unlist(strsplit(trimws(rows), "\\s+"))), ncol = n_fields, byrow = TRUE)
@@ -285,9 +310,15 @@ parse_dvh_csv <- function(lines) {
   if (is.na(scale)) stop("The dose column header must give the unit, Gy or cGy (e.g. 'Dose (Gy)').")
   vol_unit <- if (grepl("%", nm[vcol])) "%" else if (grepl("cc|cm3|cm\u00b3", nm[vcol], ignore.case = TRUE)) "cc" else NA
   if (is.na(vol_unit)) stop("The volume column header must give the unit, % or cc (e.g. 'Volume (%)').")
+  if (length(scol) > 1)
+    stop(sprintf("The CSV has more than one structure column (%s), so its rows cannot be grouped unambiguously. Keep exactly one.",
+                 paste(sprintf("'%s'", nm[scol]), collapse = ", ")))
   if (length(scol) == 1) {
     s <- gsub("\\s+", " ", trimws(x[[scol]]))
     if (any(!nzchar(s))) stop("Data row ", which(!nzchar(s))[1], ": the structure has no name.")
+    if (anyDuplicated(tolower(unique(s))))
+      stop("Structure '", unique(s)[anyDuplicated(tolower(unique(s)))], "' appears more than once (names differ only in case). ",
+           "Export each structure once, or rename one of them.")
     runs <- rle(s)$values
     dup <- unique(runs[duplicated(runs)])
     if (length(dup)) stop("Structure '", dup[1], "' appears more than once, in separate blocks of rows. ",
@@ -332,10 +363,43 @@ oar_status <- function(planned, limit, op = "≤", basis = "EQD2") {
 }
 status_exceeds <- function(status) grepl("^exceeds", status)
 # Four-way class of a status (review R05): an indeterminate or unassessed status is never "within".
+# Only a status that says "within" is within (review P1.4, 2026-12-16): unknown text, NA and every
+# "not assessed: ..." variant are "not assessed", never a pass.
 status_class <- function(status) {
-  ifelse(is.na(status) | status == "not assessed", "not assessed",
+  ifelse(is.na(status), "not assessed",
     ifelse(grepl("^exceeds", status), "exceeds",
-      ifelse(grepl("^indeterminate", status), "indeterminate", "within")))
+      ifelse(grepl("^indeterminate", status), "indeterminate",
+        ifelse(grepl("^within", status), "within", "not assessed"))))
+}
+
+# A dose for display: one decimal, or two within 0.05 Gy of its limit so that a value just below a
+# strict limit never shows as equal to it (review P2.1).
+fmt_dose <- function(x, limit = NA_real_) {
+  near <- !is.na(limit) & !is.na(x) & abs(x - limit) < 0.05
+  ifelse(is.na(x), "", ifelse(near, sprintf("%.2f", x), sprintf("%.1f", x)))
+}
+
+# The HYHOPE numerical band of a physical dose (review P2.1): per protocol (below the per-protocol
+# limit), minor variation (up to the minor-deviation limit, where the table gives one) or major
+# deviation. Given only when the evaluated number of fractions is a HYHOPE table's own; a converted
+# table gets no band. NA for organs without deviation rows and for other libraries. This is numerical
+# context conditional on the metric definitions matching, not a protocol judgement.
+protocol_band <- function(lib, organ_key, library, m, lo, hi = lo) {
+  if (!identical(library, "HYHOPE") || is.na(lo)) return(NA_character_)
+  o <- OAR_ORGANS[OAR_ORGANS$key == organ_key, ]
+  h <- lib[lib$library == "HYHOPE" & lib$organ == o$hyhope_organ & lib$metric == o$metric, , drop = FALSE]
+  if (!any(h$level %in% c("minor_deviation", "major_deviation"))) return(NA_character_)
+  row <- pick_constraint(lib, organ_key, library, m)
+  if (is.null(row) || row$level != "per_protocol") return(NA_character_)
+  if (row$n_fractions != m)
+    return(sprintf("not assigned: the nearest HYHOPE table (%d fractions) is converted to %g fractions",
+                   as.integer(row$n_fractions), m))
+  at <- h[h$n_fractions == m, , drop = FALSE]
+  minor <- at$limit_gy[at$level == "minor_deviation"]
+  band <- function(v) if (v < row$limit_gy) "per protocol" else
+    if (length(minor) == 1 && minor > row$limit_gy && v < minor) "minor variation" else "major deviation"
+  a <- band(lo); b <- band(hi)
+  if (identical(a, b)) a else sprintf("indeterminate: %s to %s at this DVH resolution", a, b)
 }
 
 # Description of a source's fractionation and metric.
@@ -370,8 +434,10 @@ oar_row <- function(lib, organ_key, input, m, d, library = "QUANTEC", ab = NULL,
                      source = NA_character_, source_metric = NA_character_, source_fractionation = NA_character_,
                      basis = NA_character_, operator = NA_character_, source_n = NA_real_,
                      limit_eqd2 = NA_real_, limit_physical = NA_real_, planned_physical = NA_real_, planned_eqd2 = NA_real_,
-                     planned_max_lo = NA_real_, planned_max_hi = NA_real_,
-                     margin_gy = NA_real_, status = "not assessed", flags = "", flip = "", entered = entered,
+                     planned_max_lo = NA_real_, planned_max_hi = NA_real_, planned_lo = NA_real_, planned_hi = NA_real_,
+                     margin_gy = NA_real_, margin_lo = NA_real_, margin_hi = NA_real_,
+                     status = "not assessed", flags = "", flip = "", entered = entered,
+                     rule_id = NA_character_, rule_level = NA_character_, protocol_band = NA_character_,
                      stringsAsFactors = FALSE)
   if (is.null(row)) {
     base$status <- if (entered) "not assessed: no verified constraint in this library" else "no verified constraint in this library"
@@ -385,6 +451,8 @@ oar_row <- function(lib, organ_key, input, m, d, library = "QUANTEC", ab = NULL,
   base$basis <- if (mean_metric) "physical mean (source metric)" else sprintf("EQD2 (LQ-converted, α/β %g Gy)", ab)
   base$operator <- row$operator
   base$source_n <- row$n_fractions
+  base$rule_id <- row$id
+  base$rule_level <- row$level
   if (mean_metric) {
     base$limit_physical <- row$limit_gy
   } else {
@@ -420,7 +488,7 @@ oar_row <- function(lib, organ_key, input, m, d, library = "QUANTEC", ab = NULL,
       mm <- dvh_means(dd, m, ab)
       if (o$metric == "Dmax") list(phys = mm$max_hi, eqd2 = eqd2_physical(mm$max_hi, m, ab), uniform = FALSE,
                                    lo = mm$max_lo, hi = mm$max_hi)
-      else list(phys = mm$mean_dose, eqd2 = mm$mean_eqd2, uniform = FALSE)
+      else list(phys = mm$mean_dose, eqd2 = mm$mean_eqd2, uniform = FALSE, lo = mm$mean_lo, hi = mm$mean_hi)
     },
     stop("unknown input mode: ", input$mode))
   if (mean_metric) {
@@ -431,22 +499,29 @@ oar_row <- function(lib, organ_key, input, m, d, library = "QUANTEC", ab = NULL,
     flags <- c(flags, sprintf("dose per fraction above %g Gy: LQ conversion is an extrapolation", LQ_POINT_DOSE_FLAG_GY))
   base$planned_physical <- pl$phys
   base$planned_eqd2 <- pl$eqd2
+  q <- function(x) if (mean_metric) x else eqd2_physical(x, m, ab)    # the compared quantity
   planned <- if (mean_metric) pl$phys else pl$eqd2
-  base$margin_gy <- lim - planned
+  base$margin_gy <- base$margin_lo <- base$margin_hi <- lim - planned
+  base$planned_lo <- base$planned_hi <- pl$phys
   base$status <- oar_status(planned, lim, row$operator, basis)
   if (!is.null(pl$lo)) {
-    # A DVH maximum lies somewhere in its top bin [lo, hi]: definite only when
-    # both bounds give the same answer.
-    base$planned_max_lo <- pl$lo; base$planned_max_hi <- pl$hi
-    flags <- c(flags, sprintf("maximum lies in the DVH bin %g-%g Gy; the status uses both bounds", pl$lo, pl$hi))
-    if (limit_met(eqd2_physical(pl$hi, m, ab), lim, row$operator)) {
-      # the upper bound meets the limit: the status above stands
-    } else if (!limit_met(eqd2_physical(pl$lo, m, ab), lim, row$operator)) {
-      base$status <- "exceeds the converted constraint"
+    # A DVH maximum lies somewhere in its top bin, and a DVH mean between the volume-weighted lower and
+    # upper bin edges: [lo, hi]. The status is definite only when both bounds give the same answer, and
+    # the margin is the interval [limit - q(hi), limit - q(lo)] (review P1.4, 2026-12-16).
+    base$planned_lo <- pl$lo; base$planned_hi <- pl$hi
+    base$margin_lo <- lim - q(pl$hi); base$margin_hi <- lim - q(pl$lo); base$margin_gy <- NA_real_
+    if (mean_metric) {
+      flags <- c(flags, sprintf(paste("mean from DVH bins lies between %.2f and %.2f Gy (bin midpoints give %.2f Gy);",
+                                      "the status uses both bounds"), pl$lo, pl$hi, pl$phys))
     } else {
-      base$status <- "indeterminate at this DVH resolution"
+      base$planned_max_lo <- pl$lo; base$planned_max_hi <- pl$hi
+      flags <- c(flags, sprintf("maximum lies in the DVH bin %g-%g Gy; the status uses both bounds", pl$lo, pl$hi))
     }
+    base$status <- if (limit_met(q(pl$hi), lim, row$operator)) oar_status(q(pl$hi), lim, row$operator, basis)
+      else if (!limit_met(q(pl$lo), lim, row$operator)) oar_status(q(pl$lo), lim, row$operator, basis)
+      else "indeterminate at this DVH resolution"
   }
+  base$protocol_band <- protocol_band(lib, organ_key, library, m, base$planned_lo, base$planned_hi)
   if (!is.null(ab_range)) {
     if (mean_metric) {
       base$flip <- "physical mean: α/β does not change the status"
@@ -496,10 +571,36 @@ oar_table <- function(lib, inputs, m, d, library = "QUANTEC", ab = default_oar_a
   out <- do.call(rbind, rows)
   # Which assessed constraint binds first: the smallest margin relative to the
   # limit, each in its own basis (EQD2 for maxima, physical for means).
-  rel <- out$margin_gy / ifelse(out$metric == "Dmean", out$limit_physical, out$limit_eqd2)
+  # A row from a DVH has a margin interval: an organ binds first only when its largest possible relative
+  # margin is below every other organ's smallest one, so an unresolved ordering names no organ (review P1.4).
+  lim <- ifelse(out$metric == "Dmean", out$limit_physical, out$limit_eqd2)
+  lo <- out$margin_lo / lim; hi <- out$margin_hi / lim
+  ok <- is.finite(lo) & is.finite(hi)
   out$binds_first <- FALSE
-  if (any(is.finite(rel))) out$binds_first[which.min(ifelse(is.finite(rel), rel, Inf))] <- TRUE
+  if (any(ok)) {
+    if (all(lo[ok] == hi[ok])) {
+      out$binds_first[which.min(ifelse(ok, lo, Inf))] <- TRUE
+    } else {
+      i <- which.min(ifelse(ok, hi, Inf))
+      others <- ok & seq_along(ok) != i
+      if (!any(others) || hi[i] < min(lo[others])) out$binds_first[i] <- TRUE
+    }
+  }
   out
+}
+
+# Counts of the organ metrics behind a table, for every place that summarizes it (review P2.2).
+oar_count_text <- function(t, cov) {
+  ent <- t$entered
+  ver <- ent & !is.na(t$source)
+  cls <- status_class(t$status[ver])
+  s <- sprintf(paste("Organ metrics: %d entered; %d with a verified constraint in this library (%d definite status,",
+                     "%d indeterminate at the DVH resolution, %d not assessed); %d without one (not assessed)."),
+               sum(ent), sum(ver), sum(cls %in% c("within", "exceeds")), sum(cls == "indeterminate"),
+               sum(cls == "not assessed"), sum(ent & is.na(t$source)))
+  if (length(cov$mandatory_unassessed))
+    s <- paste(s, sprintf("Of the mandatory metrics, not entered: %s.", paste(cov$mandatory_unassessed, collapse = ", ")))
+  s
 }
 
 # What a selection of entered organs leaves unassessed in a library: the
@@ -605,6 +706,7 @@ build_oar_check <- function(lib, percents, library = "QUANTEC", ab = default_oar
     }
     ok
   }
-  attr(f, "settings") <- list(library = library, ab = as.list(ab), percents = percents, oar_version = OAR_VERSION)
+  attr(f, "settings") <- list(library = library, ab = as.list(ab), percents = percents, oar_version = OAR_VERSION,
+                              constraints_sha256 = attr(lib, "sha256"))
   f
 }
