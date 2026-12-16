@@ -592,7 +592,7 @@ The frequentist full run, at revision `4a639ce`:
 - The live walkthrough `docs/development/2026_10_28_v4/walkthrough_v4.R --live` gave 73 of 73 checks the same day, with version 4.6.2 shown and the smooth hinge visible on the methods page. Screenshots: `walkthrough/20261112_230402_live/`.
 - Rollback point: 4.6.1 at `7ec2faf`.
 
-### 2026-12-16: version 4.7.0, the internal review of 2026-12-16 (P1.1–P1.4, P2.1–P2.2; local, not deployed)
+### 2026-12-16: version 4.7.0, the internal review of 2026-12-16 (P1.1–P1.4, P2.1–P2.2; deployed 2026-12-16 at `46e6abd`)
 
 **Changes published numbers: no.** The main list (69 doses by default, 9 in research mode), every BED value, every draw file and every percent-of-prescription organ search are unchanged. Changed: DVH-based mean statuses, which can now be "indeterminate"; the scenario ID of new organ-limited searches, which now include the library digest; and Organs at risk labels and CSV columns. Record: `docs/development/2026_12_16_aria_review_implementation.md`. The review document stays outside the repository because it summarizes institutional plans. All tests use synthetic inputs.
 
@@ -615,4 +615,12 @@ Of the 32 tests, 29 are red (the late-coverage test was confirmed red against th
 - `pytest tests/python/test_early_tox_export.py tests/python/test_model_methods.py`: 43 passed.
 - `build_model_methods.py --check`: current.
 - `stale_constant_audit.py --strict`: 0 errors.
-- Not run: the browser walkthrough and deployment.
+- `tools/run_tests.R` at `46e6abd` (with the late-coverage sentence): 7,005 expectations, 0 failed, 0 errors, 0 skipped, 0 warnings (suite marker written for `46e6abd`).
+- Local walkthrough `docs/development/2026_10_28_v4/walkthrough_v4.R`: 73 of 73 checks. Screenshots: `walkthrough/20261216_114812_local/`.
+
+**Deployment.** 2026-12-16, on Igor Shuryak's instruction ("decisions - as you recommend, proceed", after the recommendation to run the browser walkthrough first):
+
+- `aria_review_2026_12_16` was pushed and `v4` fast-forwarded to `46e6abd`.
+- `46e6abd` was deployed with `Rscript tools/deploy.R` to https://ishuryak.shinyapps.io/custom_bed_calculator_v4/.
+- The live walkthrough (`--live`) gave 73 of 73 checks the same day, with version 4.7.0 shown. Screenshots: `walkthrough/20261216_120922_live/`.
+- Rollback point: 4.6.2 at `f3d2865`.

@@ -49,3 +49,5 @@ Igor Shuryak asked on 16 December 2026 to "analyze, check and implement this rev
 ## Verification
 
 The tests are in `tests/testthat/test_v47_aria_review.R` (32 tests). On an exported copy of the unchanged revision `db3ce2c`, 29 of them fail. The other 3 are positive controls that pass both before and after: an organ-free search, a valid two-structure file and the library-uniqueness guard. With the change, all 32 pass. Suite totals, mutation checks and the combined smoke check are in `docs/FIXES.md`.
+
+Igor Shuryak approved deployment on 16 December 2026, after the walkthrough, and 4.7.0 was deployed at `46e6abd` the same day (details in `docs/FIXES.md`).

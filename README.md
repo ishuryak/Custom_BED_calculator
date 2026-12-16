@@ -1,6 +1,8 @@
-# Custom BED calculator, version 4.7.0 (local; the live site runs 4.6.2)
+# Custom BED calculator, version 4.7.0
 
 **Use the calculator:** https://ishuryak.shinyapps.io/custom_bed_calculator_v4/ · **Source:** this branch (`v4`) of https://github.com/ishuryak/Custom_BED_calculator
+
+**Version 4.7.0 (deployed 2026-12-16 at `46e6abd`):** applies the internal review of 2026-12-16 to the Organs at risk page and organ replay (library digest on replay, separate % and Gy fields, stricter DVH files, DVH mean intervals, HYHOPE rule levels and bands) and states under the main list when its late limit also covers an organ. No list, BED value or draw changes.
 
 **Version 4.6.2 (deployed 2026-11-12 at `f3d2865`):** applies the external review of 2026-11-12 (B01–B04: stricter validation of the early-fit package and the methods record, HYPNO's evaluable population and assessment schedule, and the smooth tumor hinge on the methods page). No number, draw or default changes. The same release adds an offline comparison of likelihood-based and Bayesian estimates under the same observation model (`fit/frequentist/`, `docs/development/2026_11_12_frequentist_comparison_results.md`). Record: `docs/development/2026_11_12_frequentist_review_response.md`.
 
@@ -67,7 +69,7 @@ run_app.bat                     # or: Rscript tools/launch.R
 
 Each prints the R and package versions it used. Without the restore step the app still starts with whatever packages are installed in R, and says so; results from such a session are not from the release environment. On 2026-10-19 a restore into an empty library installed 68 packages as binaries, and `tools/run_tests.R` then gave 2541 expectations, 0 failed, 0 errors, 0 warnings.
 
-## Changes in version 4.7.0 (internal review of 2026-12-16; local, not deployed)
+## Changes in version 4.7.0 (internal review of 2026-12-16; deployed 2026-12-16 at `46e6abd`)
 
 **Changes published numbers: no.** The main list, every BED value, every draw file and every percent-of-prescription organ search are unchanged (69 doses by default, 9 in research mode). What changes is the Organs at risk page, organ replay and labels. A DVH-based mean now has an interval and can be "indeterminate", where 4.6.2 gave a definite status from bin midpoints. A new organ-limited search records the SHA-256 of the constraint library, so its scenario ID differs from 4.6.2's. Replay refuses a library that differs from the one recorded. Percent and Gy doses have separate fields. The DVH reader refuses incomplete or ambiguous files. HYHOPE rows show rule level and numerical band. A line under the main list says that it does not use organ doses, and that its late limit also covers an organ only when the organ receives the same fraction of the prescription dose in both plans. Organ rules are now 3.2 (3.1 searches still replay). Evidence: `docs/FIXES.md`. Record: `docs/development/2026_12_16_aria_review_implementation.md`.
 
