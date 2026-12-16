@@ -609,7 +609,7 @@ Of the 31 tests, 28 are red on an exported copy of `db3ce2c` and 3 are positive 
 
 **Verification.** 2026-12-16, branch `aria_review_2026_12_16`:
 
-- `tools/run_tests.R` at `8e010b8`: 6,955 expectations, 0 failed, 0 errors, 0 skipped, 0 warnings (suite marker written). The migration change that follows is covered by the run recorded in the next commit.
+- `tools/run_tests.R` at `8e010b8`: 6,955 expectations, 0 failed, 0 errors, 0 skipped, 0 warnings (suite marker written). After the migration change, `tools/run_tests.R` at `d2fdceb`: 6,959 expectations, 0 failed, 0 errors, 0 skipped, 0 warnings (suite marker written for `d2fdceb`).
 - The review's reproduction block ran green on the change. It gives 69 and 9 main-list doses, the late, early and elective differences to 1e-5, and 39 of 69 candidate-only hot-spot crossings, all unchanged. The parotid DVH example is now indeterminate (0.40–40.10 Gy).
 - `pytest tests/python/test_early_tox_export.py tests/python/test_model_methods.py`: 43 passed.
 - `build_model_methods.py --check`: current.
