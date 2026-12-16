@@ -591,3 +591,27 @@ The frequentist full run, at revision `4a639ce`:
 - It was deployed with `Rscript tools/deploy.R` to https://ishuryak.shinyapps.io/custom_bed_calculator_v4/.
 - The live walkthrough `docs/development/2026_10_28_v4/walkthrough_v4.R --live` gave 73 of 73 checks the same day, with version 4.6.2 shown and the smooth hinge visible on the methods page. Screenshots: `walkthrough/20261112_230402_live/`.
 - Rollback point: 4.6.1 at `7ec2faf`.
+
+### 2026-12-16: version 4.7.0, the internal review of 2026-12-16 (P1.1–P1.4, P2.1–P2.2; local, not deployed)
+
+**Changes published numbers: no.** The main list (69 doses by default, 9 in research mode), every BED value, every draw file and every percent-of-prescription organ search are unchanged. Changed: DVH-based mean statuses, which can now be "indeterminate"; the scenario ID of new organ-limited searches, which now include the library digest; and Organs at risk labels and CSV columns. Record: `docs/development/2026_12_16_aria_review_implementation.md`. The review document stays outside the repository because it summarizes institutional plans. All tests use synthetic inputs.
+
+| Change | What was wrong (proof) | Test (red without the change) | What it moves |
+|---|---|---|---|
+| P1.1 Constraint library SHA-256 recorded with each applied search and enforced on replay; legacy files accepted only through their own code record | A saved 20-fraction search with mandible 99% under HYHOPE returned 2.65–2.75 Gy. With OAR043 edited from 54.6 to 52.0 Gy, the same saved file replayed with no error and returned no eligible dose. | `test_v47_aria_review.R` "P1.1: a saved organ-limited search replays only…", "…changed library gets a different scenario ID", "a legacy file…", "P1.1 in the app: the candidate and uncertainty downloads record the library digest…" | Scenario IDs of new organ-limited searches. Results unchanged. |
+| P1.2 Separate % and Gy fields; non-finite doses refused; Gy doses tied to their regimen; "not applied" note outside % mode | 40% of 55 Gy gave 22 Gy (within a 23 Gy limit). After switching to Gy the same field was read as 40 Gy and the parotid became "exceeds". | "P1.2: 40% of 55 Gy is 22 Gy…", "a non-finite organ dose is refused…", "Gy doses entered for one regimen…", "ticking 'apply in searches' outside percent mode…" | Interface only. |
+| P1.3 DVH reader refuses skipped blocks, two grouping columns, cc curves not starting at 0 Gy, any positive tail and case-only duplicate names; messages omit line content | A two-structure file with a corrupted second header loaded the first structure alone. A CSV with Structure and Organ columns collapsed to one curve. A 0.00005% tail was accepted. A malformed line was echoed in the error message. | Six "P1.3: …" tests | Files that loaded before may now be refused with a reason. |
+| P1.4 DVH means are intervals with definite status only when both bounds agree; margin intervals; binding organ only when ordering is resolved; `status_class()` fails closed | DVH (0, 100%), (40, 1%), (50, 0%) gave mean 20.25 Gy, "within" < 23 Gy, although its mean can be anywhere from 0.40 to 40.10 Gy. `status_class("not assessed: no verified constraint…")` returned "within". | Four "P1.4: …" tests | DVH-mean statuses can change to "indeterminate". |
+| P2.1 Rule ID and level; HYHOPE numerical band at a table's own fraction count; α/β label; two decimals near a limit | Rule level was not carried. 54.59 and 54.60 Gy both showed as 54.6 with different statuses. Edited α/β was called "the HYPNO assumptions". | Six "P2.1: …" tests | Labels and CSV columns. |
+| P2.2 Main-list scope line (screen and ZIP README); organ metric counts; early-fit technique and observation caveat | The main page did not state that the list ignores organ doses. The trial dialog did not state that 5 of 22 primary trials state IMRT or VMAT. | "P2.2: …" (2 tests), "early metadata: …" | Text only. |
+
+Of the 30 tests, 27 are red on an exported copy of `db3ce2c` and 3 are positive controls. With the change, all 30 pass. **Mutation checks**, each restored afterwards: disabling the replay digest check, the cc start check, the DVH interval status, the minor band, the Gy field, the fail-closed `status_class()` default, the zero-tail rule or the skipped-block refusal turned the matching test red (8 of 8).
+
+**Verification.** 2026-12-16, branch `aria_review_2026_12_16`:
+
+- `testthat::test_dir("tests/testthat")` in the release library at `bcf9460` plus the `DESCRIPTION` version: 6,952 expectations. The only failures were 3 version checks (`DESCRIPTION` still said 4.6.2), which pass after the fix.
+- The review's reproduction block ran green on the change. It gives 69 and 9 main-list doses, the late, early and elective differences to 1e-5, and 39 of 69 candidate-only hot-spot crossings, all unchanged. The parotid DVH example is now indeterminate (0.40–40.10 Gy).
+- `pytest tests/python/test_early_tox_export.py tests/python/test_model_methods.py`: 43 passed.
+- `build_model_methods.py --check`: current.
+- `stale_constant_audit.py --strict`: 0 errors.
+- Not run: the browser walkthrough and deployment.

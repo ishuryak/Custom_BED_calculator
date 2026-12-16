@@ -331,3 +331,27 @@ test_that("early metadata: technique and adequate-observation counts match data/
   expect_equal(got, unlist(EARLY_FIT_TECHNIQUE_COUNTS)[names(got)])
   expect_match(early_fit_technique_caveat(), "5 of 22")
 })
+
+# --- P1.1 live in the app: both downloads record the digest of the library the app read -------------
+
+test_that("P1.1 in the app: the candidate and uncertainty downloads record the library digest, and the search replays", {
+  source(file.path(app_abs, "R", "uncertainty.R"), local = TRUE)
+  defaults <- list(m = 20, d = 2.75, fx_week = "5", start_day = "1", skip_days = "", auto_T = TRUE, T = 26,
+    comparator = "custom", ref_m = 35, ref_d = 2, ref_fx_week = "5", ref_auto_T = TRUE, ref_T = 47, min_gain = -3,
+    preset = "d18", alpha = 0.35, ab = 10, lambda_di = 0.23, lambda_dd = 0.4, Tk = 28, g = 0, dd_mode = "calibrated",
+    anchor_m = 35, anchor_d = 2, ab_e = 10, alpha_e = 0.35, Tp_e = 2.5, Tk_e = 7, chemo = FALSE, ab_l = 3,
+    criterion = "both", rank_by = "worst", m_range = c(5, 34), min_days = 7, d_step = "0.05", d_max = 5,
+    early_mode = "hypno", late_mode = "reference", tol_early = 0, tol_late = 0,
+    `oar-library` = "QUANTEC", `oar-ab_cord` = 2, `oar-ab_oar` = 3, `oar-mode` = "percent",
+    `oar-use_in_search` = TRUE, `oar-v_cord` = 50, `unc-variant` = "primary", `unc-tumor_crit` = "di",
+    `unc-tox_source` = "fixed", `unc-tcp0` = 70, `unc-rule` = "min_q10", `unc-tox_share` = 90)
+  unz <- function(f) { td <- tempfile("p11_"); dir.create(td); zip::unzip(f, exdir = td); td }
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, defaults)
+    sc <- jsonlite::fromJSON(file.path(unz(output$download), "scenario.json"))
+    expect_identical(sc$search$oar$constraints_sha256, sha_file(lib_path))
+    expect_equal(in_dir(app_abs, rerun_scenario(sc))$m, suggestions()$m)
+    su <- jsonlite::fromJSON(file.path(unz(output$`unc-download`), "scenario.json"))
+    expect_identical(su$oar$constraints_sha256, sha_file(lib_path))
+  })
+})
