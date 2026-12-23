@@ -27,8 +27,12 @@
 # interval and a status is definite only when both bounds agree; structured status classes; rule ID,
 # level and HYHOPE numerical bands are carried with each row. Percent-of-prescription searches give
 # the same results under 3.1 and 3.2, so 3.1 searches still replay (OAR_REPLAYABLE_VERSIONS).
-OAR_VERSION <- "3.2"
-OAR_REPLAYABLE_VERSIONS <- c("3.1", "3.2")
+# 3.3 (review of 2026-12-23, item 2.3): a DVH header must name exactly one dose unit and one volume
+# unit, and an Eclipse table exactly one absolute dose and one volume column; a DVH needs its source
+# plan's prescription and number of fractions and an explicit choice between a review of that plan and
+# a projection. Percent-of-prescription searches are unchanged, so 3.1 and 3.2 searches still replay.
+OAR_VERSION <- "3.3"
+OAR_REPLAYABLE_VERSIONS <- c("3.1", "3.2", "3.3")
 NEAR_FRACTION <- 0.05          # "within 5% of" the converted limit
 LQ_POINT_DOSE_FLAG_GY <- 5     # dose per fraction above which a point-dose conversion is flagged
 
@@ -164,7 +168,8 @@ validate_dvh <- function(dose, volume, unit = NA, name = "The DVH") {
     fail(sprintf(paste("a cc DVH must start at 0 Gy, where it gives the structure's total volume; this one starts",
                        "at %g Gy, so the total volume is unknown. Export the full curve from 0 Gy."), dose[1]))
   if (identical(unit, "%") && abs(volume[1] - 100) > 0.5)
-    fail(sprintf("a %% DVH must start at 100%% of the structure; this one starts at %g%%.", volume[1]))
+    fail(sprintf(paste("a %% DVH must start at 100%% of the structure (within 0.5 percentage points, for rounding in the",
+                       "export); this one starts at %g%%."), volume[1]))
   if (max(dose) > DVH_MAX_DOSE_GY) fail(sprintf("doses above %g Gy: check the dose unit (Gy or cGy).", DVH_MAX_DOSE_GY))
   invisible(TRUE)
 }
@@ -188,12 +193,65 @@ cumulative_to_differential <- function(dose, volume) {
 dvh_means <- function(diff_dvh, n, ab) {
   w <- diff_dvh$volume / sum(diff_dvh$volume)
   top <- which.max(diff_dvh$hi)
+  bed <- function(x) x + x^2 / (n * ab)          # voxel BED of a course dose x in n equal fractions; zero at zero dose
   # The mean lies between the volume-weighted lower and upper bin edges (review P1.4): the midpoint is
-  # one value inside that interval, not the mean itself.
+  # one value inside that interval, not the mean itself. The same holds for a mean of a transformed
+  # dose (review of 2026-12-23, X7): BED and EQD2 increase with dose, so each bin is converted at its
+  # lower and upper edge BEFORE averaging. Converting the mean dose instead would drop the variance
+  # term of Hoffmann and Nahum 2013 (appendix A): mean voxel BED = mu + (mu^2 + sigma^2) / (n ab).
   list(mean_dose = sum(w * diff_dvh$dose),
        mean_lo = sum(w * diff_dvh$lo), mean_hi = sum(w * diff_dvh$hi),
        mean_eqd2 = sum(w * eqd2_physical(diff_dvh$dose, n, ab)),
+       mean_eqd2_lo = sum(w * eqd2_physical(diff_dvh$lo, n, ab)), mean_eqd2_hi = sum(w * eqd2_physical(diff_dvh$hi, n, ab)),
+       mean_bed = sum(w * bed(diff_dvh$dose)),
+       mean_bed_lo = sum(w * bed(diff_dvh$lo)), mean_bed_hi = sum(w * bed(diff_dvh$hi)),
        max_lo = diff_dvh$lo[top], max_hi = diff_dvh$hi[top])
+}
+
+# Mean voxel BED and EQD2 of an organ from the moments of its dose distribution (Hoffmann and Nahum
+# 2013, appendix A, equations A.1-A.4): mu = mean course dose, sigma2 = dose-volume weighted POPULATION
+# variance (Gy^2), n equal fractions, complete repair, one tissue alpha/beta. Minimum, mean and maximum
+# do not give sigma2: if they are true bounds, 0 <= sigma2 <= (max - mu)(mu - min), and
+# organ_variance_bound() returns that upper end. Research helpers; no status uses them.
+organ_mean_bed <- function(mu, sigma2, n, ab) {
+  stopifnot(all(mu >= 0), all(sigma2 >= -1e-12), n >= 1, ab > 0)
+  bed <- mu + (mu^2 + sigma2) / (n * ab)
+  list(bed = bed, eqd2 = bed / (1 + 2 / ab))
+}
+organ_variance_bound <- function(min_dose, mean_dose, max_dose) {
+  if (any(!(min_dose <= mean_dose + 1e-9 & mean_dose <= max_dose + 1e-9)))
+    stop("Inconsistent dose summary: the mean must lie between the minimum and the maximum.", call. = FALSE)
+  pmax(0, (max_dose - mean_dose) * (mean_dose - min_dose))
+}
+
+# What an uploaded DVH can be used for (review of 2026-12-23, item 2.3). A source-plan comparison
+# needs the plan's own prescription AND number of fractions, delivered as one course with the same
+# number of fractions throughout: the file does not record them, and total dose alone cannot identify
+# the fractionation. Anything else is a projection (doses multiplied by the ratio of prescriptions and
+# evaluated at the new number of fractions), which must be chosen explicitly. Returns list(ok, mode
+# "source" | "projection", scale, text) or list(ok = FALSE, text = what is missing).
+dvh_source_plan <- function(src_total, src_n, single_course, intent, m, d) {
+  num <- function(x) is.numeric(x) && length(x) == 1 && is.finite(x) && x > 0
+  if (!num(src_total) || !num(src_n) || src_n != round(src_n))
+    return(list(ok = FALSE, text = "Enter the prescription total dose and the number of fractions of the plan the DVH comes from. Until then no organ status is given."))
+  if (!isTRUE(single_course))
+    return(list(ok = FALSE, text = paste("A DVH summed over a sequential boost, a replan or phases with different numbers of fractions cannot be",
+                                         "converted with one number of fractions. Confirm that the DVH is one plan delivered in one course, or assess each phase separately.")))
+  scale <- m * d / src_total
+  same <- isTRUE(all.equal(src_total, m * d)) && isTRUE(all.equal(src_n, m))
+  src <- sprintf("%g Gy in %d fractions", src_total, as.integer(src_n)); ev <- sprintf("%g Gy in %d fractions", m * d, as.integer(m))
+  if (identical(intent, "source")) {
+    if (!same) return(list(ok = FALSE, text = sprintf(paste(
+      "The source plan (%s) is not the evaluated regimen (%s), so this is not a review of the source plan.",
+      "Set the evaluated regimen to the source plan, or choose the projection."), src, ev)))
+    return(list(ok = TRUE, mode = "source", scale = 1, text = sprintf("Review of the source plan: %s, doses as exported.", src)))
+  }
+  if (!identical(intent, "projection"))
+    return(list(ok = FALSE, text = "Choose how the DVH is used: a review of the source plan, or a projection to the evaluated regimen."))
+  list(ok = TRUE, mode = "projection", scale = scale, text = sprintf(paste(
+    "PROJECTION, not a measured plan: source plan %s, evaluated %s. Doses are multiplied by %.4f and evaluated at %d fractions.",
+    "It assumes the dose distribution scales with the prescription, which a replan need not do%s."),
+    src, ev, scale, as.integer(m), if (same) "; the prescriptions are equal, so the factor is 1" else ""))
 }
 
 # --- DVH files ---------------------------------------------------------------
@@ -213,8 +271,23 @@ identifier_columns <- function(header) {
           n %in% c("mrn", "dob", "id", "name", "patient", "birthday"))
 }
 
+# The dose unit of a column header: exactly one unit token, Gy or cGy, matched as a whole token (review
+# of 2026-12-23, item 2.3). A header naming both ("Dose [cGy] (Gy)") was read as cGy and turned a 60 Gy
+# maximum into 0.6 Gy, "within" its limit. Such a header is refused; the unit is never guessed from the
+# size of the numbers. Returns 1 (Gy), 0.01 (cGy) or NA (no unit).
 dvh_unit_scale <- function(header) {
-  if (grepl("cGy", header, fixed = TRUE)) 0.01 else if (grepl("\\bGy\\b", header, perl = TRUE)) 1 else NA_real_
+  tok <- regmatches(header, gregexpr("(?<![A-Za-z])c?Gy(?![A-Za-z])", header, perl = TRUE))[[1]]
+  if (length(tok) == 0) return(NA_real_)
+  if (length(unique(tok)) > 1 || length(tok) > 1)
+    stop("The dose column header names more than one dose unit. Give exactly one, Gy or cGy.", call. = FALSE)
+  if (tok == "cGy") 0.01 else 1
+}
+# The volume unit of a column header: exactly one of % or cc/cm3.
+dvh_volume_unit <- function(header) {
+  pct <- grepl("%", header, fixed = TRUE)
+  cc <- grepl("(?<![A-Za-z])(cc|cm3|cm\u00b3)(?![A-Za-z])", header, ignore.case = TRUE, perl = TRUE)
+  if (pct && cc) stop("The volume column header names more than one volume unit. Give exactly one, % or cc.", call. = FALSE)
+  if (pct) "%" else if (cc) "cc" else NA_character_
 }
 
 # Parse an Eclipse-style text DVH export (one or more structures, each with a
@@ -251,10 +324,19 @@ parse_dvh_eclipse <- function(lines) {
     # "... Volume [%]". Every data row must have exactly that many fields (review F01).
     cols <- regmatches(hdr, gregexpr("[^\\[\\]]*\\[[^]]*\\]", hdr, perl = TRUE))[[1]]
     n_fields <- length(cols)
-    dcol <- grep("(^|\\s)Dose \\[c?Gy\\]", cols)[1]
-    vcol <- grep("Volume \\[", cols)[1]
-    scale <- dvh_unit_scale(regmatches(hdr, regexpr("Dose \\[c?Gy\\]", hdr)))
-    vol_unit <- if (grepl("Volume \\[%\\]", hdr)) "%" else if (grepl("Volume \\[(cm\u00b3|cm3|cc)\\]", hdr)) "cc" else NA
+    # Exactly one absolute dose column and one cumulative volume column (review of 2026-12-23, item
+    # 2.3): with two of either, the first used to be taken silently, whatever the second said. Eclipse's
+    # optional "Relative dose [%]" column is neither (its name does not start with "Dose" or hold "Volume").
+    dcol <- grep("(^|\\s)Dose \\[c?Gy\\]", cols)
+    vcol <- grep("Volume \\[", cols)
+    if (length(dcol) != 1)
+      stop("Structure '", name, "' (line ", starts[k] + h[1] - 1, "): the table header has ", length(dcol),
+           " absolute dose columns. Export exactly one, in Gy or in cGy.")
+    if (length(vcol) != 1)
+      stop("Structure '", name, "' (line ", starts[k] + h[1] - 1, "): the table header has ", length(vcol),
+           " volume columns. Export exactly one cumulative volume column, in % or in cm\u00b3.")
+    scale <- dvh_unit_scale(cols[dcol])
+    vol_unit <- if (grepl("Volume \\[%\\]", cols[vcol])) "%" else if (grepl("Volume \\[(cm\u00b3|cm3|cc)\\]", cols[vcol])) "cc" else NA
     if (is.na(vol_unit)) stop("Structure '", name, "': volume column must be in % or cm\u00b3.")
     # Every non-blank line after the column header is a data row (review R10): a malformed or
     # non-finite row is refused with its line number, never dropped.
@@ -308,7 +390,7 @@ parse_dvh_csv <- function(lines) {
     stop("The CSV needs exactly one dose column and one volume column (headers containing 'dose' and 'vol').")
   scale <- dvh_unit_scale(nm[dcol])
   if (is.na(scale)) stop("The dose column header must give the unit, Gy or cGy (e.g. 'Dose (Gy)').")
-  vol_unit <- if (grepl("%", nm[vcol])) "%" else if (grepl("cc|cm3|cm\u00b3", nm[vcol], ignore.case = TRUE)) "cc" else NA
+  vol_unit <- dvh_volume_unit(nm[vcol])
   if (is.na(vol_unit)) stop("The volume column header must give the unit, % or cc (e.g. 'Volume (%)').")
   if (length(scol) > 1)
     stop(sprintf("The CSV has more than one structure column (%s), so its rows cannot be grouped unambiguously. Keep exactly one.",

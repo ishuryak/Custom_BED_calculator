@@ -83,6 +83,33 @@ of 69 doses unchanged, and the research-mode list of 9 doses is unchanged at eve
 the assumed late range on the Uncertainty page, in repair uncertainty, and in an endpoint-specific
 interpretation of the late allowance, not in moving the default list.
 
+### 4.1 The low α/β region and a time term (added 2026-12-23)
+
+Below 1.62 Gy the default list does change. With late α/β alone changed and no time term, the list holds
+31, 50, 55, 65, 68, 69 and 69 doses at 0.30, 0.85, 1, 1.50, 1.61, 1.62 and 3 Gy (the last transition is at
+about 1.6157 Gy, where 29 × 2.30 Gy meets the +5 Gy allowance; 0.30 Gy is below the app's input minimum
+of 0.5 Gy and is an engine-only value). These counts rerun the list at each α/β, with the +5 Gy allowance
+on that α/β's own BED scale. The nine research-mode doses all have a lower total dose and a lower sum of
+squared fraction doses than 35 × 2 Gy, so they meet the late allowance at every positive α/β under this
+model without a time term.
+
+Version 4.8.0 shows a different question on Check a regimen and, with Details, on the main page: the
+fixed list of 69 doses restated under a low α/β (0.85 Gy), under a time term (0.29 Gy EQD2 per day after
+day 21) and under both. Counting the doses whose late EQD2 exceeds the standard's by more than 3 Gy gives
+0, 10, 2 and 38. Counting those above the list's own allowance restated at each α/β gives 0, 19, 2 and
+45. The two counts answer different questions and are labeled separately. The time term is subtracted
+from EQD2 for each arm with an exact hinge at day 21 (`late_scenario_eqd2()` in `R/bed_models.R`,
+pinned by `tests/testthat/test_v48_codex_review.R`).
+
+What this adds to the protocol: the assumed late range on the Uncertainty page (lognormal, median 3 Gy,
+central 95% about 2 to 4.5 Gy) barely reaches this region. Its 4,000 seeded draws run from 1.45 to
+6.01 Gy, 110 are below 2 Gy and none is at or below 0.85 Gy. The range is therefore not a test of the low
+α/β scenario, and the named scenarios stay separate from it. The 0.85 Gy value is an estimate for one
+historical severe bone endpoint with a confidence interval that includes zero and negative values
+(−0.48 to 2.40 Gy). It is not evaluated at or below zero, not turned into a prior, and not described as
+a model of jaw necrosis after modern treatment. The time term comes from one series normalized with
+α/β 1 Gy, so applying it at 3 Gy or at 0.85 Gy is a scenario, not a joint estimate.
+
 ## 5. Decisions for Igor Shuryak
 
 - **D1.** Approve objectives A and B as separate analyses. Recommended: yes.

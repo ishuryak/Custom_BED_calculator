@@ -30,6 +30,7 @@ unc_ui <- function(id) {
                     "DD model (calibrated to DI)" = "dd"), selected = "both"),
       radioButtons(ns("tox_source"), "Toxicity parameters", tox_source_choices(FALSE))),
     uiOutput(ns("context")),
+    uiOutput(ns("unavailable")),
     h5("Evaluated regimen against the comparison"),
     div(style = "overflow-x:auto;", tableOutput(ns("summary"))),
     plotOutput(ns("hist"), height = "320px"),
@@ -40,15 +41,20 @@ unc_ui <- function(id) {
       helpText("With tumor control exp(−K S), a BED difference ΔBED multiplies S by exp(−α ΔBED), so the evaluated",
                "regimen's control is (control of the comparison)^exp(−α ΔBED), with α from the same draw. The refit's",
                "α is small, so these slopes are shallow; a small aggregate α may reflect patient-to-patient variation,",
-               "mixed endpoints and the model's form. The control rate is your input, and its uncertainty is not",
-               "included: the refit's main trials did not use concurrent chemotherapy.")),
+               "mixed endpoints and the model's form. The control rate is your input, at an endpoint and follow-up time you",
+               "assume and that both regimens share; its uncertainty is not included, and the refit's main trials did not use",
+               "concurrent chemotherapy. The last row shows what the tumor threshold itself would mean at this control rate,",
+               "if a regimen sat exactly on it. It explains the size of the margin and is not a prediction for the evaluated",
+               "regimen. None of these rows is a forecast for a patient.")),
     div(style = "overflow-x:auto;", tableOutput(ns("tcp"))),
     h5("Search within the toxicity limits"),
-    helpText(sprintf("The search screens the grid with %d of the draws. The toxicity requirement of each listed dose is then", SEARCH_DRAWS),
-             "checked again on all draws, and all draws are used for the summaries. The selection rule is fixed before",
-             "the search. The best value over draws is never reported, because it is optimistic by construction. Each",
-             "listed regimen is shown with its neighbors on the dose grid. A listed dose meets the toxicity requirement;",
-             "it need not meet the tumor criterion. Candidates use the regular calendar, without skipped days."),
+    helpText("The search evaluates every dose of the grid on all draws, so eligibility and ranking are exact for this grid",
+             "and this set of draws (and for nothing beyond them). The selection rule is fixed before the search. The best",
+             "value over draws is never reported, because it is optimistic by construction. Each listed regimen is shown",
+             "with its neighbors on the dose grid, and with any other dose that scores about the same (a near-tie: with",
+             "a few thousand draws such a difference is not a meaningful preference). A listed dose meets the toxicity requirement;",
+             "it need not meet the tumor criterion. Candidates use the regular calendar, without skipped days. A wide grid",
+             "can take a minute or more."),
     layout_columns(col_widths = c(4, 4, 4),
       selectInput(ns("rule"), "Selection rule, per number of fractions",
                   c("Highest 10th percentile of the smaller of ΔDI and ΔDD" = "min_q10",
@@ -114,6 +120,22 @@ unc_server <- function(id, settings, oar_policy) {
       tox <- toxicity_ok_draws(regs, s$ref, tx_all(), limits(), if (is.null(oar_fun())) NULL else oar_fun()(regs, tx_all()))
       list(td = td, tox = tox, sum = summarize_draws(regs, td, tox, s$threshold))
     })
+    # Why the toxicity part cannot be evaluated, or NULL (review of 2026-12-23, item 2.1): with the
+    # trial-count fit, a regimen or comparison whose calendar does not give its stated overall time.
+    unavailable <- reactive({
+      s <- settings()
+      why <- calendar_problem(s$regimen, s$p)
+      if (is.null(why) && identical(s$early_mode, "reference")) why <- calendar_problem(s$ref, s$p, "comparison")
+      if (is.null(why) && !isTRUE(one()$tox$early_available[1])) why <- one()$tox$early_reason[1]
+      why
+    })
+    output$unavailable <- renderUI({
+      why <- unavailable()
+      if (is.null(why)) return(NULL)
+      div(class = "alert alert-danger", tags$strong("Toxicity shares are not available: "), why, ".",
+          "The tumor rows below are unaffected. Enter the missed treatment days as skipped days, or use the calendar's",
+          "overall time. No analysis file is offered until this is corrected.")
+    })
 
     output$refit_status <- renderUI({
       d <- draws(); sup <- tumor_data_support()
@@ -164,25 +186,23 @@ unc_server <- function(id, settings, oar_policy) {
       n <- x$n_draws
       ess <- attr(draws()$di, "ess")
       rng <- function(a, b) sprintf("%s to %s", fmt_half(a), fmt_half(b))
-      crit <- switch(input$tumor_crit, di = x$share_di, dd = x$share_dd, both = x$share_both)
-      joint <- mean(switch(input$tumor_crit,
-                           di = !is.na(one()$td$delta_di[1, ]) & one()$td$delta_di[1, ] >= s$threshold - 1e-9,
-                           dd = !is.na(one()$td$delta_dd[1, ]) & one()$td$delta_dd[1, ] >= s$threshold - 1e-9,
-                           both = !is.na(one()$td$delta_di[1, ]) & !is.na(one()$td$delta_dd[1, ]) &
-                             one()$td$delta_di[1, ] >= s$threshold - 1e-9 & one()$td$delta_dd[1, ] >= s$threshold - 1e-9) &
-                      one()$tox$ok[1, ])
+      joint <- x[[paste0("share_joint_", input$tumor_crit)]]
+      cnt <- function(v) if (is.na(v)) "not available (see the message above)" else sprintf("%s (%d of %d draws)", fmt_share(v), as.integer(round(v * n)), n)
       u <- draws_bed_unit(draws()$di)
       data.frame(
         Quantity = c(sprintf("Δ tumor BED, DI, vs %s (%s): median", regimen_text(s$ref), u), "    80% range", "    95% range",
                      sprintf("Δ tumor BED, DD, vs %s (%s): median", regimen_text(s$ref), u), "    80% range", "    95% range",
                      sprintf("Share of draws with Δ ≥ %g Gy, DI", s$threshold), sprintf("Share of draws with Δ ≥ %g Gy, DD", s$threshold),
                      "Share of draws within every toxicity limit",
-                     sprintf("Share meeting the tumor criterion (%s) and every limit, draw by draw", input$tumor_crit),
+                     sprintf("Share meeting the tumor criterion (%s) and every limit, draw by draw",
+                             c(di = "DI", dd = "DD", both = "both models")[[input$tumor_crit]]),
+                     "Draws with an early BED or early baseline that is not evaluable (counted as failures)",
                      "Draws not evaluable (a BED not positive): DI / DD",
                      "Monte Carlo standard error of a share near 50% (approximate)"),
         Value = c(fmt_half(x$di_median), rng(x$di_q10, x$di_q90), rng(x$di_q025, x$di_q975),
                   fmt_half(x$dd_median), rng(x$dd_q10, x$dd_q90), rng(x$dd_q025, x$dd_q975),
-                  fmt_share(x$share_di), fmt_share(x$share_dd), fmt_share(x$share_tox), fmt_share(joint),
+                  cnt(x$share_di), cnt(x$share_dd), cnt(x$share_tox), cnt(joint),
+                  if (is.na(x$share_tox)) "not available" else sprintf("%d of %d", as.integer(x$n_invalid_early), n),
                   sprintf("%d / %d of %d", x$n_invalid_di, x$n_invalid_dd, n),
                   sprintf("about %.1f percentage points, treating the %.0f distinct DI draws as independent", 100 * share_mcse(0.5, min(n, ess)), min(n, ess))),
         check.names = FALSE)
@@ -205,14 +225,15 @@ unc_server <- function(id, settings, oar_policy) {
     })
 
     output$tcp <- renderTable({
-      validate(need(is.numeric(input$tcp0) && input$tcp0 > 0 && input$tcp0 < 100, "Enter a control rate between 1% and 99%."))
-      td <- one()$td; d <- draws()
-      q <- function(x) stats::quantile(x, c(.1, .5, .9), na.rm = TRUE, names = FALSE)
-      di <- q(100 * tcp_given_control(td$delta_di, d$di$alpha, input$tcp0 / 100)[1, ] - input$tcp0)
-      dd <- q(100 * tcp_given_control(td$delta_dd, d$dd$alpha, input$tcp0 / 100)[1, ] - input$tcp0)
-      data.frame(Model = c("DI (refit)", "DD (calibrated to DI)"),
-                 `Change in tumor control, median (percentage points)` = sprintf("%+.1f", c(di[2], dd[2])),
-                 `80% range` = sprintf("%+.1f to %+.1f", c(di[1], dd[1]), c(di[3], dd[3])), check.names = FALSE)
+      validate(need(is.numeric(input$tcp0) && length(input$tcp0) == 1 && is.finite(input$tcp0) && input$tcp0 >= 1 && input$tcp0 <= 99,
+                    "Enter a control rate between 1% and 99%."))
+      d <- draws()
+      x <- conditional_control(one()$td, d$di$alpha, d$dd$alpha, input$tcp0, settings()$threshold)
+      num <- function(v) ifelse(is.na(v), "not available", sprintf("%+.1f", v))
+      data.frame(Quantity = x$row,
+                 `Change in tumor control, median (percentage points)` = num(x$change_median),
+                 `80% range` = ifelse(is.na(x$change_q10), "not available", sprintf("%+.1f to %+.1f", x$change_q10, x$change_q90)),
+                 `Evaluable draws` = sprintf("%d of %d", x$n_valid, x$n_draws), check.names = FALSE)
     }, striped = TRUE, bordered = TRUE)
 
     # A search result is kept with the identity of the settings it was run
@@ -230,14 +251,18 @@ unc_server <- function(id, settings, oar_policy) {
     observeEvent(input$run, {
       s <- settings()
       validate(need(is.numeric(input$tox_share) && input$tox_share >= 50 && input$tox_share <= 100, "Required share must be 50-100%."))
-      withProgress(message = "Searching under uncertainty", value = 0.2, {
+      if (identical(s$early_mode, "reference")) {
+        why <- calendar_problem(s$ref, s$p, "comparison")
+        validate(need(is.null(why), paste0("The search needs an evaluable comparison: ", why, ".")))
+      }
+      withProgress(message = "Searching under uncertainty (every dose on all draws)", value = 0, {
         d <- draws()
         out <- run_uncertainty_search(s$ref, d$di, d$dd, tx_all(), limits(), s$threshold, input$rule,
                                       m_range = s$m_range, d_step = s$d_step, d_max = s$d_max,
                                       min_days_saved = s$min_days, calendar = s$calendar,
-                                      tox_share_min = input$tox_share / 100, oar_fun = oar_fun())
-        incProgress(0.5)
-        result(list(res = out$res, full = out$full, n_failed = out$n_failed, settings = s, rule = input$rule,
+                                      tox_share_min = input$tox_share / 100, oar_fun = oar_fun(),
+                                      progress = function(f) setProgress(f))
+        result(list(res = out$res, full = out$full, reason = attr(out$res, "reason"), settings = s, rule = input$rule,
                     tox_share = input$tox_share, key = run_key(s, input$rule, input$tox_share)))
       })
     })
@@ -245,16 +270,20 @@ unc_server <- function(id, settings, oar_policy) {
       if (stale()) return(div(class = "alert alert-warning",
         "The settings changed after the search, so its results are not shown or exported. Run the search again."))
       r <- valid_result()
-      if (is.null(r)) return(helpText("Press 'Run the search' to start (a few seconds)."))
+      if (is.null(r)) return(helpText("Press 'Run the search' to start. Every dose is evaluated on all draws; a wide grid can take a minute or more."))
       if (nrow(r$res) == 0)
-        return(div(class = "alert alert-info", "No regimen in the grid reaches the required share of draws within every toxicity limit, checked on all draws."))
-      failed <- r$full[r$full$role == "failed_full_check", ]
-      helpText(sprintf(paste("Each listed row is the best-ranked dose for this fraction count among regimens meeting the selected",
-                             "modeled toxicity-share requirement (%g%% of draws); tumor criterion may fail. %d fraction counts are listed.",
-                             "The requirement was checked again on all draws (%d).%s Neighbors (one dose step either side) follow."),
+        return(div(class = "alert alert-info",
+                   if (identical(r$reason, "empty_grid")) "The grid is empty: no dose and fraction number in the chosen ranges is short enough." else
+                   if (identical(r$reason, "early_baseline_unavailable")) "The early limit's baseline could not be evaluated, so no dose was assessed." else
+                     "No dose in this grid reaches the required share of draws within every toxicity limit. Every dose was evaluated on all draws."))
+      ties <- r$res[r$res$near_tie, , drop = FALSE]
+      helpText(sprintf(paste("Each listed row is the best-ranked dose for its fraction count among doses meeting the selected",
+                             "modeled toxicity-share requirement (%g%% of draws); the tumor criterion may fail. %d fraction counts are listed.",
+                             "Every dose of the grid was evaluated on all draws (%d), so this is exact for this grid and these draws.%s",
+                             "Neighbors (one dose step either side) follow."),
                        r$tox_share, nrow(r$res), r$full$n_draws[1],
-                       if (nrow(failed)) sprintf(" The screen's choice failed that check for %s, so the next-ranked dose was used (rows marked 'failed the all-draw check').",
-                                                 paste(sprintf("%d × %.2f Gy", failed$m, failed$d), collapse = ", ")) else ""))
+                       if (nrow(ties)) sprintf(" Near-ties (another dose scores about the same, so the choice between them is not meaningful): %s.",
+                                               paste(sprintf("%d fractions", ties$m), collapse = ", ")) else ""))
     })
     output$search_table <- renderTable({
       r <- valid_result(); req(r, !is.null(r$full))
@@ -263,7 +292,7 @@ unc_server <- function(id, settings, oar_policy) {
       req_share <- r$tox_share / 100
       share_count <- function(x) fmt_tox_share(x, f$n_draws, req_share)
       score <- if (identical(r$rule, "min_q10")) fmt_half(f$min_q10) else fmt_share(f$share_joint)
-      data.frame(Row = c(listed = "listed", neighbor = "neighbor", failed_full_check = "failed the all-draw check")[f$role],
+      data.frame(Row = c(listed = "listed", neighbor = "neighbor", near_tie = "near-tie alternative")[f$role],
                  Fractions = f$m, `Gy per fraction` = sprintf("%.2f", f$d),
                  Days = f$T, `Days saved` = r$settings$ref$T - f$T,
                  `ΔDI median (80% range)` = sprintf("%s (%s to %s)", fmt_half(f$di_median), fmt_half(f$di_q10), fmt_half(f$di_q90)),
@@ -273,14 +302,16 @@ unc_server <- function(id, settings, oar_policy) {
                  `Within toxicity limits` = share_count(f$share_tox),
                  `Both models ≥ threshold and within limits` = fmt_share(f$share_joint),
                  `Draws evaluable under both models` = sprintf("%d of %d", f$n_valid_both, f$n_draws),
-                 `Outside the tumor data's dose per fraction` = ifelse(f$outside_data, sprintf("yes (> %g Gy)", tumor_data_support()$d_max), ""),
+                 `Outside the tumor data's dose per fraction` = paste0(ifelse(f$outside_data, sprintf("dose per fraction (data %g-%g Gy)", tumor_data_support()$d_min, tumor_data_support()$d_max), ""),
+                                                                      ifelse(f$outside_data & f$outside_time, "; ", ""),
+                                                                      ifelse(f$outside_time, sprintf("overall time (data %g-%g days)", tumor_data_support()$T_min, tumor_data_support()$T_max), "")),
                  check.names = FALSE) |>
         stats::setNames(c("Row", "Fractions", "Gy per fraction", "Days", "Days saved",
                           sprintf("ΔDI median (80%% range), %s", draws_bed_unit(draws()$di)),
                           sprintf("ΔDD median (80%% range), %s", draws_bed_unit(draws()$di)),
                           "Ranking score (all draws)", "Tumor threshold met (share of draws): DI / DD / both",
                           "Within toxicity limits", "Both models ≥ threshold and within limits",
-                          "Draws evaluable under both models", "Outside the tumor data's dose per fraction"))
+                          "Draws evaluable under both models", "Outside the tumor data"))
     }, striped = TRUE, bordered = TRUE)
 
     output$download <- downloadHandler(
@@ -288,9 +319,15 @@ unc_server <- function(id, settings, oar_policy) {
       content = function(file) {
         r <- valid_result()
         s <- settings()
+        why <- unavailable()
+        if (!is.null(why)) stop("This analysis is incomplete and was not exported: ", why, ".", call. = FALSE)
+        tcp0 <- if (is.numeric(input$tcp0) && length(input$tcp0) == 1 && is.finite(input$tcp0) && input$tcp0 >= 1 && input$tcp0 <= 99) input$tcp0 else NULL
         sc <- uncertainty_scenario(s, input$variant, input$tox_source,
-                                   if (is.null(r)) NULL else list(rule = r$rule, tox_share = r$tox_share), oar_policy())
-        write_uncertainty_zip(file, sc, one()$sum, if (is.null(r)) NULL else r$full)
+                                   if (is.null(r)) NULL else list(rule = r$rule, tox_share = r$tox_share), oar_policy(),
+                                   display = list(tumor_criterion = input$tumor_crit, control_baseline = tcp0))
+        d <- draws()
+        cc <- if (is.null(tcp0)) NULL else conditional_control(one()$td, d$di$alpha, d$dd$alpha, tcp0, s$threshold)
+        write_uncertainty_zip(file, sc, one()$sum, if (is.null(r)) NULL else r$full, control = cc)
       }, contentType = "application/zip")
   })
 }

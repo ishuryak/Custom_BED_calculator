@@ -624,3 +624,33 @@ Of the 32 tests, 29 are red (the late-coverage test was confirmed red against th
 - `46e6abd` was deployed with `Rscript tools/deploy.R` to https://ishuryak.shinyapps.io/custom_bed_calculator_v4/.
 - The live walkthrough (`--live`) gave 73 of 73 checks the same day, with version 4.7.0 shown. Screenshots: `walkthrough/20261216_120922_live/`.
 - Rollback point: 4.6.2 at `f3d2865`.
+
+### 2026-12-23: version 4.8.0, the external review of 2026-12-23 (items 2.1–2.6, T2–T4, X1, X5–X7; local branch `codex_review_2026_12_23`, not deployed)
+
+**Changes published numbers: no for the main list and every BED value (69 doses by default, 9 in research mode); yes for some Uncertainty page results.** The Uncertainty search can list a dose that 4.7.0 missed, an unevaluable analysis no longer gives toxicity shares of 0, and the Uncertainty file gives the joint share of the criterion shown. Uncertainty files are version 3.3 and organ rules 3.3. Record: `docs/development/2026_12_23_codex_review_implementation.md`. The review document stays outside the repository.
+
+All tests are in `tests/testthat/test_v48_codex_review.R`. Each defect was first reproduced on unchanged 4.7.0 code (`81496d8`).
+
+| Change | What was wrong (proof on 4.7.0) | Test (red without the change) | What it moves |
+|---|---|---|---|
+| 2.1 A calendar that cannot give the typed overall time is not evaluable on every page | 20 × 2.75 Gy, 27 days typed, trial-count early model: the report card failed with "missing value where TRUE/FALSE needed", and the Uncertainty file had toxicity share 0 and joint share 0. With six fractions a week the card showed 43.55 and the comparison table "not available". | "2.1: calendar_problem names…", "2.1: an unevaluable early BED gives unavailable toxicity shares…", "2.1 in the app: 27 days is explained…" | Shares of 0 become "not available"; no file is written for such an analysis. |
+| 2.2 One evaluation of the early limit for the preview and the report card; baseline validity checked before the allowance | Fowler zone with acute α/β 8 Gy: preview "exceeds (limit 59)", search not applicable. Fenwick, 20 × 2.90 Gy: preview "within", although cell-kill BED 74.82 is above 74.2. Doubling time 0.9 days: comparison early BED −1.82, preview "within" and every draw passed (share 1). Trial-count fit with scores −1.28 and −6.22: preview "not evaluable". | Four "2.2: …" tests and "2.2 in the app: …" | Preview statuses in these four cases. |
+| 2.3 DVH units and source plan | A header `Dose [cGy] (Gy)` was accepted without an error and read as cGy, so a 60 Gy curve became 0.6 Gy. The source dose field defaulted to 70 Gy and no number of fractions was asked for. | Five "2.3: …" tests | Such files are refused. A DVH status needs the source plan. Organ rules 3.3. |
+| 2.4 The joint share of the criterion shown is exported and replayed | Screen: 50.9%, 27.5% and 26.9% for DI, DD and both. File: 0.26875 for all three, under one scenario ID. | "2.4: exact joint shares…" (2,036, 1,099 and 1,075 of 4,000), "2.4 in the app: …", "2.4: a display-only change…" | File contents and scenario ID. Version 3.3. |
+| 2.5 The search evaluates every dose on all draws | 26 fractions, early model drawn from the trial-count fit, requirement 90%: no row, while 26 × 2.05 Gy has toxicity share 0.9015 on all draws (892 of the 1,000 screened draws, so the screen discarded it). | "2.5: the dose a 1,000-draw screen discarded is found…" (also compares the search with a row-by-row enumeration for both rules), "2.5: a near-tie is flagged…" | Search results can differ. About 15 to 17 s for 4,080 rows against 4 to 5 s. |
+| 2.6 Late-coverage wording and two-sided range checks | The sentence could be read as covering a hot spot: at 105% of both prescriptions, 27 × 2.40 Gy is +0.24 Gy₃ above the standard while the prescription check gives −0.03. The comparison table said "no" for 1 Gy per fraction. | Two "2.6: …" tests and "2.6 in the app: …" | Text and flags. |
+| T3 Tumor α/β table (new) | Not a defect: the list's dependence on the tumor α/β was not shown. | "T3: listed pairs, the pairs lost and gained…" (includes a stale-calibration control) | New display. |
+| X1 Late scenarios (new) | Not a defect: one late model was shown. For 55 Gy in 20 fractions the comparison is −6.75, −0.53, −0.66 and +5.56 Gy EQD2 under the four assumptions. | Two "X1: …" tests | New display. No limit uses it. |
+| T4 Tumor threshold as a control difference (new) | Not a defect. A difference of exactly −5 Gy at 70% control is −5.93 points at the median. | "T4: the conditional control table…" | New rows on the Uncertainty page and `conditional_control.csv`. |
+| X7 Organ dose moments (new helpers) | Not a defect. Two equal volumes at 10 and 30 Gy in 20 fractions have mean BED 28.33 Gy₃, against 26.67 for a uniform 20 Gy. | Two "X7: …" tests | Nothing shown. |
+| T2, X5, X6 Wording | The trial-count fit's repair half-time and onset day were not labeled as fixed assumptions. | "the main list states where its tumor evidence comes from…" | Text only. |
+
+**Verification.** 2026-12-23, branch `codex_review_2026_12_23`:
+
+- New test file on unchanged 4.7.0 code (`git archive 81496d8` into a temporary folder, with the new test file copied in): 55 failures or errors. Where a test could only stop on a missing function, the 4.7.0 behavior was reproduced separately (for example every draw passing with a negative comparison BED).
+- New test file on this branch: 915 expectations, 0 failed. One of its tests found a defect in this branch before commit: the two new main-page tables were nested render calls and showed no rows.
+- `Rscript --vanilla tools/run_tests.R`: 7,951 expectations, 0 failed, 0 errors, 0 warnings. Baseline at `81496d8`: 6,959 expectations, 0 failed. Nine expectations in six older tests were updated because they pinned 4.7.0 behavior that this version changes on purpose (the version string, the `failed_full_check` role, the late-coverage wording, the absence of a fraction-count input).
+- `python3 ~/.claude/stale-constant-audit/stale_constant_audit.py --project . --project-root . --strict`: 0 errors, 39 constants.
+- `python3 tools/build_model_methods.py --check`: passes after regeneration.
+- Live in the app: a Shiny server test session (`shiny::testServer`) on this branch gave joint shares 0.509, 0.27475 and 0.26875 in three files with three scenario IDs, and refused the export for the 27-day entry.
+- Not run: the browser walkthrough, the Python tests (no model code changed), a deployment.

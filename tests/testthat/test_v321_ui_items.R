@@ -17,5 +17,8 @@ test_that("M03: toxicity shares near the required share show one decimal, the co
 test_that("M02: the unused DVH fraction-count input is gone and the help says what is used", {
   src <- paste(readLines(file.path(app_abs, "R", "mod_oar.R"), encoding = "UTF-8"), collapse = "\n")
   expect_false(grepl("dvh_n", src, fixed = TRUE))
-  expect_true(grepl("the plan's own number of fractions is not used", src, fixed = TRUE))
+  # 4.8.0 (review of 2026-12-23, 2.3): the source plan's number of fractions is now required, to tell a
+  # review of that plan from a projection. It is a different input (dvh_fx) with a stated use.
+  expect_true(grepl('numericInput(ns("dvh_fx"), "Source plan: number of fractions"', src, fixed = TRUE))
+  expect_true(grepl("dvh_source_plan(input$dvh_total, input$dvh_fx", src, fixed = TRUE))
 })

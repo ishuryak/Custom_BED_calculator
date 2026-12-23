@@ -375,8 +375,9 @@ test_that("P1.1: a migrated (reanalyzed) organ-limited file records the current 
 
 test_that("Late coverage: the note is on the main list, and its claim holds for every listed schedule", {
   expect_true(grepl(LATE_COVERAGE_NOTE, MAIN_LIST_SCOPE, fixed = TRUE))
-  expect_match(LATE_COVERAGE_NOTE, "same fraction of the prescription dose in both plans")
-  expect_match(LATE_COVERAGE_NOTE, "but not for one that receives a larger fraction")
+  # Reworded in 4.8.0 (review of 2026-12-23, 2.6): a point-level statement, with what it does not cover.
+  expect_match(LATE_COVERAGE_NOTE, "For a tissue point at the same 0-100% of each prescription")
+  expect_match(LATE_COVERAGE_NOTE, "Hot spots, different dose distributions and individual organ constraints")
   ab <- 3; std <- bed_late(35, 2, ab); lim <- 5
   g <- v4_regimens(default_params())$rows
   expect_gt(nrow(g), 0)

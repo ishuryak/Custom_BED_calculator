@@ -8,7 +8,7 @@
 # All max(0, x) terms use the same smooth version as the v1 website,
 # log(1 + exp(3x)) / 3, so v1 and v2 agree at the v1 defaults.
 
-APP_VERSION <- "4.7.0"
+APP_VERSION <- "4.8.0"
 EQUATION_VERSION <- "3.0"  # 2.2 + optional fitted DD model (own alpha, rate, onset constant)
 # Selection rules (filtering, validity, ranking), versioned apart from the
 # equations. 2.5: one validity rule for search, sensitivity and agreement.
@@ -221,8 +221,120 @@ early_model_text <- function(p) {
           p$ab_e, p$alpha_e, log(2) / p$lambda_e, p$Tk_e)
 }
 
+# BED unit for a tissue alpha/beta: Gy with a subscript for the conventional
+# 10 Gy and 3 Gy, otherwise the alpha/beta spelled out.
+bed_unit <- function(ab) {
+  if (isTRUE(all.equal(ab, 10))) "Gy\u2081\u2080" else if (isTRUE(all.equal(ab, 3))) "Gy\u2083" else
+    sprintf("Gy (\u03b1/\u03b2 = %g Gy)", ab)
+}
+
+# Why the trial-count fit cannot evaluate a regimen's early BED, or NULL when it can (review of
+# 2026-12-23, item 2.1). The fit needs the actual treatment dates: a typed overall time that the
+# regimen's calendar cannot give is unevaluable everywhere (card, comparison, uncertainty, export),
+# never a numerical pass or failure. Fowler's model uses only the overall time and has no such case.
+calendar_problem <- function(r, p, what = "regimen") {
+  if (!early_is_relative(p)) return(NULL)
+  cal <- regimen_calendar(r)
+  if (!is.null(fit_treatment_days(r$m, r$T, cal))) return(NULL)
+  sprintf(paste("the %s's %d fractions on its calendar (%s) end on day %g, not day %g, and the trial-count fit",
+                "needs the actual treatment dates"),
+          what, as.integer(r$m), calendar_text(cal),
+          schedule_time(r$m, cal$fx_per_week, cal$start_weekday, cal$skip_days), r$T)
+}
+
+# One evaluation of the early-toxicity limit of a regimen (review of 2026-12-23, item 2.2). The limit
+# preview, the report card and the tests that compare them with the searches all read this, so a limit
+# is never compared across scales or against an invalid baseline.
+#   mode "reference": the comparison's early BED plus tol, under the same model;
+#        "hypno":     HYPNO's 55 Gy in 20 fractions under the same model;
+#        "fowler":    the fixed Fowler 2003 zone (Gy10), only with Fowler's own parameter values;
+#        "fenwick":   Fenwick's boundary on cell-kill BED (Gy10), which is a different quantity from the
+#                     time-corrected early BED shown beside it.
+# Fowler's model needs positive BEDs (regimen and baseline, the baseline before the tolerance is added);
+# the trial-count fit is a relative score and may be negative. Returns list(model, quantity, unit, value,
+# baseline, threshold, eligible, status, reason): status is "within", "exceeds", "not evaluable" or
+# "not applicable", and reason says why for the last two.
+early_limit_eval <- function(p, mode, r, ref, tol = 0, chemo = FALSE, anchor = default_anchor()) {
+  eps <- 1e-9
+  relative <- early_is_relative(p)
+  out <- list(model = if (relative) "fitted" else "fowler", mode = mode, quantity = "early BED", unit = bed_unit(p$ab_e),
+              value = NA_real_, baseline = NA_real_, threshold = NA_real_, eligible = FALSE,
+              status = "not evaluable", reason = "")
+  stop_at <- function(status, reason) { out$status <- status; out$reason <- reason; out }
+  early_of <- function(x) compute_all(x$m, x$d, x$T, p, anchor, regimen_calendar(x))$bed_early
+  usable <- function(v) is.finite(v) && (relative || v > 0)
+  if (identical(mode, "fenwick")) {
+    out$quantity <- "cell-kill BED (Fenwick, no time term)"; out$unit <- "Gy₁₀"
+    out$value <- fenwick_cell_kill(r$m, r$d); out$threshold <- fenwick_limit(r$T)
+    if (is.na(out$threshold))
+      return(stop_at("not applicable", sprintf("the Fenwick boundary is defined up to %g days", FENWICK$t_max)))
+  } else {
+    out$value <- early_of(r)
+    if (identical(mode, "fowler")) {
+      if (relative) return(stop_at("not applicable", "the Fowler zone belongs to Fowler's model, not to the trial-count fit"))
+      if (!isTRUE(all.equal(c(p$ab_e, p$alpha_e, p$lambda_e, p$Tk_e), c(10, 0.35, log(2) / 2.5, 7))))
+        return(stop_at("not applicable", "the Fowler zone applies only with Fowler's acute values (α/β 10 Gy, α 0.35 per Gy, doubling time 2.5 days, onset day 7), which have been changed"))
+      out$threshold <- fowler_zone(chemo)[1]
+    } else {
+      base <- if (identical(mode, "hypno")) comparator_presets()$hypno_test else ref
+      what <- if (identical(mode, "hypno")) "HYPNO schedule" else "comparison"
+      why <- calendar_problem(base, p, what)
+      if (!is.null(why)) return(stop_at("not evaluable", why))
+      out$baseline <- early_of(base)
+      if (!usable(out$baseline))
+        return(stop_at("not evaluable", sprintf("the %s's early BED is not positive, so it cannot serve as a limit", what)))
+      out$threshold <- out$baseline + if (identical(mode, "reference")) tol else 0
+    }
+    why <- calendar_problem(r, p)
+    if (!is.null(why)) return(stop_at("not evaluable", why))
+    if (!usable(out$value)) return(stop_at("not evaluable", "the regimen's early BED is not positive"))
+  }
+  out$eligible <- TRUE
+  out$status <- if (out$value <= out$threshold + eps) "within" else "exceeds"
+  out
+}
+
+# The text of an early_limit_eval() result for the report card.
+early_limit_text <- function(e) {
+  if (!e$eligible) return(sprintf("%s: %s", e$status, e$reason))
+  if (identical(e$mode, "fenwick"))
+    return(sprintf("cell-kill BED %.2f %s (no time term) is %s the Fenwick boundary of %.1f; the time-corrected BED in this row is not the quantity tested",
+                   e$value, e$unit, if (e$status == "within") "within" else "above", e$threshold))
+  sprintf("%s (limit %.1f)", e$status, e$threshold)
+}
+
 # Late toxicity BED: LQ only, no repopulation. alpha does not enter.
 bed_late <- function(m, d, ab_l) bed_lq(m, d, ab_l)
+
+# Late toxicity under other published assumptions (review of 2026-12-23, X1). The calculator's late
+# BED uses one alpha/beta (3 Gy by default) and no time term. Two historical series suggest that some
+# late endpoints behave differently: a low alpha/beta for severe bone injury (0.85 Gy, 95% CI -0.48 to
+# 2.40, Withers 1995, PMID 7558944) and a loss of late tolerance when the course is shortened (about
+# 0.29 Gy EQD2 per day beyond day 21, converted from 0.25 Gy per day at 2.5-Gy equivalents in
+# Maciejewski 1990, PMID 2298613). Each scenario gives, for both arms,
+#     L = D (b + D/n) / (b + 2) - k max(0, T - 21)        Gy EQD2, exact hinge at day 21,
+# and their difference. The time term is subtracted from EQD2, for each arm, never from BED before the
+# conversion. These are stress tests of the comparison: they do not estimate the incidence of injury,
+# they do not bound every plausible injury, and no limit or search uses them. Applying k to the low
+# alpha/beta is a synthetic combination that neither series estimated.
+LATE_SCENARIO_ONSET <- 21
+LATE_SCENARIO_LOW_AB <- 0.85
+LATE_SCENARIO_K <- 0.29
+late_scenario_eqd2 <- function(m, d, T, b, k = 0) m * d * (b + d) / (b + 2) - k * pmax(0, T - LATE_SCENARIO_ONSET)
+late_scenarios <- function(r, ref, ab_l = 3, tol_bed = NULL) {
+  sc <- data.frame(
+    scenario = c("Active setting", "Low α/β (historical severe bone endpoint)", "Time term (shorter course, less late tolerance)",
+                 "Combined exploratory scenario (synthetic)"),
+    b = c(ab_l, LATE_SCENARIO_LOW_AB, 3, LATE_SCENARIO_LOW_AB), k = c(0, 0, LATE_SCENARIO_K, LATE_SCENARIO_K),
+    active = c(TRUE, FALSE, FALSE, FALSE), stringsAsFactors = FALSE)
+  sc$eqd2 <- late_scenario_eqd2(r$m, r$d, r$T, sc$b, sc$k)
+  sc$eqd2_ref <- late_scenario_eqd2(ref$m, ref$d, ref$T, sc$b, sc$k)
+  sc$delta_eqd2 <- sc$eqd2 - sc$eqd2_ref
+  # The allowance of +tol Gy of BED at alpha/beta b equals tol * b / (b + 2) Gy EQD2. It is the app's
+  # own question only where there is no time term; with a time term no production limit exists.
+  sc$allowance_eqd2 <- if (is.null(tol_bed)) NA_real_ else ifelse(sc$k == 0, tol_bed * sc$b / (sc$b + 2), NA_real_)
+  sc
+}
 
 # Every quantity for one or more regimens (vectorized over m, d, T; T is the
 # inclusive calendar count). p: list with alpha, ab, lambda_di, lambda_dd, Tk,

@@ -18,7 +18,11 @@
 # alpha/beta of the Organs at risk tab (S8); the organ policy is exported (S2).
 # 3.2 (2026-10-26 review): draws regenerated after every conditional DD fit met the full gate
 # (ESS included, R01) with an enforced identity chain (R02); organ mappings validated (R03).
-UNCERTAINTY_VERSION <- "3.2"
+# 3.3 (2026-12-23 review): the search evaluates every grid row on ALL draws (the 1,000-draw screen
+# could discard a dose that qualifies on all draws, item 2.5); a regimen or baseline whose early BED
+# cannot be evaluated gives unavailable toxicity shares, never zero (2.1); Fowler's model needs a
+# positive baseline before the tolerance (2.2); DI-only and DD-only joint shares are recorded (2.4).
+UNCERTAINTY_VERSION <- "3.3"
 DRAWS_MIN_VERSION <- "3.2"
 DRAWS_DIR <- "draws"
 UNC_VARIANT_KEYS <- c("primary", "paper_restrictions")
@@ -40,6 +44,17 @@ tumor_data_support <- function(path = NULL, dir = DRAWS_DIR) {
   list(d_min = min(x$dose_per_fraction_gy), d_max = max(x$dose_per_fraction_gy),
        T_min = min(x$total_time_days), T_max = max(x$total_time_days),
        n_arms = nrow(x), n_studies = length(unique(x$first_author)), file = basename(path))
+}
+
+# One two-sided check of a regimen against the range of the tumor data (review of 2026-12-23, item
+# 2.6): dose per fraction and overall time are tested separately, below as well as above, with the same
+# rule on every page and in every export. Being inside both ranges does not show that the combination
+# of dose and time is supported by a trial.
+outside_tumor_dose <- function(d, sup = tumor_data_support()) d > sup$d_max + 1e-9 | d < sup$d_min - 1e-9
+outside_tumor_time <- function(T, sup = tumor_data_support()) T > sup$T_max + 1e-9 | T < sup$T_min - 1e-9
+tumor_range_text <- function(d, T, sup = tumor_data_support()) {
+  c(if (outside_tumor_dose(d, sup)) sprintf("%g Gy per fraction is outside the tumor data (%g-%g Gy per fraction)", d, sup$d_min, sup$d_max),
+    if (outside_tumor_time(T, sup)) sprintf("%g days is outside the tumor data (%g-%g days overall)", T, sup$T_min, sup$T_max))
 }
 
 # The trial-fit point scenario as a complete tumor profile (draws/refit_point_values.json,
@@ -356,22 +371,38 @@ tumor_deltas <- function(regs, ref, di, dd) {
 # matrix (regimens x draws) of logical OAR status from oar_status_draws().
 toxicity_ok_draws <- function(regs, ref, tx, limits, oar = NULL) {
   hy <- comparator_presets()$hypno_test
-  base_early <- switch(limits$early$mode,
+  relative <- !is.null(tx$r_e)                             # research mode: compared with the standard only
+  # The baseline of the early limit, before any tolerance. Fowler's model needs it positive (review of
+  # 2026-12-23, item 2.2): a comparison whose early BED is not positive cannot be a limit, whatever is
+  # added to it. The trial-count fit is a relative score and needs only a finite value.
+  base_raw <- switch(limits$early$mode,
     hypno = bed_early_draws(hy$m, hy$d, hy$T, tx, regimen_calendar(hy))[1, ],
-    reference = bed_early_draws(ref$m, ref$d, ref$T, tx, regimen_calendar(ref))[1, ] + limits$early$tol,
+    reference = bed_early_draws(ref$m, ref$d, ref$T, tx, regimen_calendar(ref))[1, ],
     stop("Under uncertainty the early limit must be 'hypno' or 'reference' (the Fowler and Fenwick limits are tied to fixed parameter values)."))
+  base_ok <- is.finite(base_raw) & (relative | base_raw > 0)
+  base_early <- base_raw + if (identical(limits$early$mode, "reference")) limits$early$tol else 0
   base_late <- switch(limits$late$mode,
     hypno = bed_late_draws(hy$m, hy$d, tx$ab_l)[1, ],
     reference = bed_late_draws(ref$m, ref$d, tx$ab_l)[1, ] + limits$late$tol,
     stop("unknown late limit: ", limits$late$mode))
   e <- bed_early_draws(regs$m, regs$d, regs$T, tx, attr(regs, "calendar"))   # the regimen's own dates (review R3)
   l <- bed_late_draws(regs$m, regs$d, tx$ab_l)
-  relative <- !is.null(tx$r_e)                             # research mode: compared with the standard only
-  ok_e <- (if (relative) is.finite(e) else e > 0) & sweep(e, 2, base_early + 1e-9, "<=")
+  e_ok <- is.finite(e) & (relative | e > 0)
+  valid_e <- e_ok & matrix(base_ok, nrow(e), ncol(e), byrow = TRUE)
+  ok_e <- valid_e & sweep(e, 2, base_early + 1e-9, "<=")
+  ok_e[is.na(ok_e)] <- FALSE
   ok_l <- sweep(l, 2, base_late + 1e-9, "<=")
   out <- ok_e & ok_l
   if (!is.null(oar)) out <- out & oar
-  list(ok = out, early_ok = ok_e, late_ok = ok_l)
+  # A regimen whose early BED cannot be evaluated under ANY draw was not given a valid configuration
+  # (with the trial-count fit: treatment dates that do not give the stated overall time; review item
+  # 2.1). That is different from single invalid draws under a valid configuration: its toxicity
+  # shares are unavailable (NA), never a measured zero.
+  available <- rowSums(valid_e) > 0
+  list(ok = out, early_ok = ok_e, late_ok = ok_l, early_available = available,
+       n_invalid_early = rowSums(!valid_e),
+       early_reason = ifelse(available, "", if (!any(base_ok)) "the early limit's baseline is not evaluable" else
+         "the regimen's early BED is not evaluable"))
 }
 
 q_or_na <- function(x, p) if (all(is.na(x))) NA_real_ else unname(stats::quantile(x, p, na.rm = TRUE, type = 7))
@@ -414,8 +445,19 @@ summarize_draws <- function(regs, td, tox = NULL, threshold = 0) {
     n_invalid_di = rowSums(!td$valid_di), n_invalid_dd = rowSums(!td$valid_dd),
     n_valid_both = rowSums(td$valid_di & td$valid_dd))
   if (!is.null(tox)) {
-    out$share_tox <- rowMeans(tox$ok)
-    out$share_joint <- rowMeans(both & tox$ok)
+    # Joint shares are intersections draw by draw, never products of marginal shares. share_joint is
+    # the both-models share (its meaning since version 3); the DI-only and DD-only joint shares are
+    # recorded beside it so a file holds the joint share of whichever criterion was shown (review of
+    # 2026-12-23, item 2.4).
+    avail <- if (is.null(tox$early_available)) rep(TRUE, nrow(out)) else tox$early_available
+    na_if <- function(x) ifelse(avail, x, NA_real_)
+    out$share_tox <- na_if(rowMeans(tox$ok))
+    out$share_joint <- na_if(rowMeans(both & tox$ok))
+    out$share_joint_di <- na_if(rowMeans(meet_di & tox$ok))
+    out$share_joint_dd <- na_if(rowMeans(meet_dd & tox$ok))
+    out$share_joint_both <- out$share_joint
+    out$n_invalid_early <- if (is.null(tox$n_invalid_early)) 0L else tox$n_invalid_early
+    out$tox_status <- ifelse(avail, "evaluated", paste("not evaluable:", if (is.null(tox$early_reason)) "" else tox$early_reason))
   }
   out
 }
@@ -427,6 +469,31 @@ summarize_draws <- function(regs, td, tox = NULL, threshold = 0) {
 tcp_given_control <- function(delta, alpha, tcp0) {
   stopifnot(tcp0 > 0, tcp0 < 1)
   tcp0^exp(-sweep(delta, 2, alpha, "*"))
+}
+
+# The conditional control table of the Uncertainty page as numbers (review of 2026-12-23, T4), so the
+# page, the download and the replay show the same values. Rows: the evaluated regimen under DI and
+# under DD, each BED difference paired with the alpha of its own draw; and, when margin is given, an
+# illustration of what a difference of exactly that many Gy would mean at the same baseline. Changes
+# are percentage points from the stated baseline, with the central 80% range over evaluable draws.
+# The baseline and its horizon are the user's assumption and are shared by both regimens; baseline,
+# endpoint, residual and transfer uncertainty are not included. Not a forecast for a patient.
+conditional_control <- function(td, alpha_di, alpha_dd, tcp0_percent, margin = NULL) {
+  if (!is.numeric(tcp0_percent) || length(tcp0_percent) != 1 || !is.finite(tcp0_percent) || tcp0_percent < 1 || tcp0_percent > 99)
+    stop("The control rate of the comparison must be between 1% and 99%.", call. = FALSE)
+  one <- function(delta, alpha, label) {
+    x <- 100 * tcp_given_control(delta, alpha, tcp0_percent / 100)[1, ] - tcp0_percent
+    ok <- is.finite(x)
+    q <- if (!any(ok)) rep(NA_real_, 3) else stats::quantile(x[ok], c(.1, .5, .9), names = FALSE, type = 7)
+    data.frame(row = label, baseline_percent = tcp0_percent, change_q10 = q[1], change_median = q[2], change_q90 = q[3],
+               interval = "central 80% of evaluable draws", n_valid = sum(ok), n_draws = length(x), stringsAsFactors = FALSE)
+  }
+  out <- rbind(one(td$delta_di, alpha_di, "DI (refit): evaluated regimen"),
+               one(td$delta_dd, alpha_dd, "DD (calibrated to DI): evaluated regimen"))
+  if (!is.null(margin) && is.finite(margin) && margin != 0)
+    out <- rbind(out, one(matrix(margin, 1, length(alpha_di)), alpha_di,
+                          sprintf("Illustration of the margin: a tumor BED difference of exactly %+g Gy", margin)))
+  out
 }
 
 # Display rules: shares to 5 percentage points, "<5%" and ">95%" at the ends.
@@ -474,14 +541,10 @@ regimen_grid <- function(ref, m_range, d_step, d_max, min_days_saved, calendar =
 #   "share_joint" highest share of draws meeting the tumor threshold under both
 #                 models AND every toxicity limit
 SELECTION_RULES <- c("min_q10", "share_joint")
-# The interactive search screens with a fixed subset of the draws (every 4th,
-# so 1000 of 4000); the screen's choice is then re-checked on every draw
-# (run_uncertainty_search()).
-SEARCH_DRAWS <- 1000
-search_subset <- function(x, n = SEARCH_DRAWS) {
-  if (nrow(x) <= n) return(x)
-  x[round(seq(1, nrow(x), length.out = n)), , drop = FALSE]
-}
+# Near-ties: another eligible dose of the same fraction number whose score is within this distance of
+# the listed one. With 4,000 draws (1,000 distinct DI draws) a difference this small is not a
+# meaningful preference, so the listed row is flagged and its alternatives are named.
+NEAR_TIE <- c(min_q10 = 0.1, share_joint = 0.005)
 
 # Uncertainty-aware search. For each number of fractions it lists the dose per
 # fraction chosen by `rule` among regimens whose share of draws meeting all
@@ -491,7 +554,7 @@ search_subset <- function(x, n = SEARCH_DRAWS) {
 uncertain_search <- function(ref, di, dd, tx, limits, threshold = 0, rule = "min_q10",
                              m_range = 5:34, d_step = 0.05, d_max = 5, min_days_saved = 1,
                              calendar = default_calendar(), tox_share_min = 0.9, chunk = 250,
-                             oar_fun = NULL) {
+                             oar_fun = NULL, progress = NULL) {
   stopifnot(rule %in% SELECTION_RULES)
   g <- regimen_grid(ref, m_range, d_step, d_max, min_days_saved, calendar)
   if (nrow(g) == 0) return(structure(data.frame(), reason = "empty_grid"))
@@ -500,14 +563,16 @@ uncertain_search <- function(ref, di, dd, tx, limits, threshold = 0, rule = "min
     td <- tumor_deltas(r, ref, di, dd)
     oar <- if (is.null(oar_fun)) NULL else oar_fun(r, tx)
     tox <- toxicity_ok_draws(r, ref, tx, limits, oar)
+    if (is.function(progress)) progress(max(ix) / nrow(g))
     summarize_draws(r, td, tox, threshold)
   })
   s <- do.call(rbind, parts)
   rownames(s) <- NULL
   s$score <- if (rule == "min_q10") s$min_q10 else s$share_joint
-  s$eligible <- s$share_tox >= tox_share_min - 1e-12 & is.finite(s$score)
+  s$eligible <- !is.na(s$share_tox) & s$share_tox >= tox_share_min - 1e-12 & is.finite(s$score)
   sup <- tumor_data_support()
-  s$outside_data <- s$d > sup$d_max + 1e-9
+  s$outside_data <- outside_tumor_dose(s$d, sup)
+  s$outside_time <- outside_tumor_time(s$T, sup)
   best <- s[s$eligible, , drop = FALSE]
   best <- best[order(best$m, -best$score, best$d), , drop = FALSE]
   best <- best[!duplicated(best$m), , drop = FALSE]
@@ -515,7 +580,7 @@ uncertain_search <- function(ref, di, dd, tx, limits, threshold = 0, rule = "min
   rownames(best) <- NULL
   attr(best, "grid") <- s
   attr(best, "rule") <- rule
-  if (nrow(best) == 0) attr(best, "reason") <- "no_eligible_regimen"
+  if (nrow(best) == 0) attr(best, "reason") <- if (all(is.na(s$share_tox))) "early_baseline_unavailable" else "no_eligible_regimen"
   best
 }
 
@@ -524,56 +589,37 @@ grid_neighbors <- function(grid, m, d, d_step) {
   grid[grid$m == m & abs(grid$d - d) <= d_step + 1e-9, , drop = FALSE]
 }
 
-# The search as the app runs it. 1) Screen the grid with SEARCH_DRAWS draws
-# (uncertain_search). 2) For each number of fractions, re-check the
-# toxicity-share requirement of the screen's choice on ALL draws; when it
-# fails, the next-ranked dose of the screen is checked, and so on. 3) Summarize
-# the listed doses, their grid neighbors and the failed choices with all draws.
-# Returns list(res = listed rows (screen values), full = summary rows with
-# column role "listed", "neighbor" or "failed_full_check").
+# The search as the app runs it (exact since uncertainty version 3.3). Every grid row is evaluated on
+# ALL draws: eligibility (the required toxicity share) and the ranking score are both all-draw values,
+# so no qualifying dose can be missed by a screen. Ties are broken deterministically (higher score,
+# then the lower dose per fraction). A listed row is flagged near_tie when another eligible dose of the
+# same fraction number scores within NEAR_TIE of it. The result is exact for this grid and this set of
+# draws only. Returns list(res = listed rows, full = listed rows with their grid neighbors and near-tied
+# alternatives; column role is "listed", "near_tie" or "neighbor").
+SEARCH_METHOD <- "exhaustive_all_draws"
 run_uncertainty_search <- function(ref, di, dd, tx, limits, threshold = 0, rule = "min_q10",
                                    m_range = 5:34, d_step = 0.05, d_max = 5, min_days_saved = 1,
-                                   calendar = default_calendar(), tox_share_min = 0.9, oar_fun = NULL) {
-  screen <- uncertain_search(ref, search_subset(di), search_subset(dd), search_subset(tx), limits, threshold, rule,
-                             m_range = m_range, d_step = d_step, d_max = d_max, min_days_saved = min_days_saved,
-                             calendar = calendar, tox_share_min = tox_share_min, oar_fun = oar_fun)
-  grid <- attr(screen, "grid")
-  if (is.null(grid) || nrow(screen) == 0) return(list(res = screen, full = NULL))
-  tox_all <- function(r) {
-    oar <- if (is.null(oar_fun)) NULL else oar_fun(r, tx)
-    rowMeans(toxicity_ok_draws(r, ref, tx, limits, oar)$ok)
-  }
-  cand <- grid[grid$eligible, , drop = FALSE]
-  cand <- cand[order(cand$m, -cand$score, cand$d), , drop = FALSE]
-  chosen <- list(); failed <- list()
-  for (m in unique(cand$m)) {
-    cm <- cand[cand$m == m, , drop = FALSE]
-    for (j in seq_len(nrow(cm))) {
-      if (tox_all(cm[j, c("m", "d", "T")]) >= tox_share_min - 1e-12) { chosen[[length(chosen) + 1]] <- cm[j, ]; break }
-      failed[[length(failed) + 1]] <- cm[j, c("m", "d", "T")]
-    }
-  }
-  res <- if (length(chosen)) do.call(rbind, chosen) else grid[0, , drop = FALSE]
-  res <- res[order(-res$score), , drop = FALSE]
-  rownames(res) <- NULL
-  attr(res, "grid") <- grid; attr(res, "rule") <- rule
-  if (nrow(res) == 0) { attr(res, "reason") <- "no_regimen_passes_all_draws" }
+                                   calendar = default_calendar(), tox_share_min = 0.9, oar_fun = NULL,
+                                   progress = NULL) {
+  res <- uncertain_search(ref, di, dd, tx, limits, threshold, rule,
+                          m_range = m_range, d_step = d_step, d_max = d_max, min_days_saved = min_days_saved,
+                          calendar = calendar, tox_share_min = tox_share_min, oar_fun = oar_fun, progress = progress)
+  grid <- attr(res, "grid")
+  if (is.null(grid) || nrow(res) == 0) return(list(res = res, full = NULL, method = SEARCH_METHOD))
   rows <- list()
   for (i in seq_len(nrow(res))) {
-    g <- grid_neighbors(grid, res$m[i], res$d[i], d_step)[, c("m", "d", "T")]
-    g$role <- ifelse(abs(g$d - res$d[i]) < 1e-9, "listed", "neighbor")
+    same_m <- grid[grid$m == res$m[i], , drop = FALSE]
+    tie <- same_m$eligible & abs(same_m$score - res$score[i]) <= NEAR_TIE[[rule]] + 1e-12 & abs(same_m$d - res$d[i]) > 1e-9
+    near <- abs(same_m$d - res$d[i]) <= d_step + 1e-9
+    g <- same_m[tie | near, , drop = FALSE]
+    g$role <- ifelse(abs(g$d - res$d[i]) < 1e-9, "listed", ifelse(g$eligible & abs(g$score - res$score[i]) <= NEAR_TIE[[rule]] + 1e-12, "near_tie", "neighbor"))
     rows[[length(rows) + 1]] <- g
   }
-  if (length(failed)) rows[[length(rows) + 1]] <- cbind(do.call(rbind, failed), role = "failed_full_check")
-  nb <- do.call(rbind, rows)
-  rank <- c(listed = 1, failed_full_check = 2, neighbor = 3)[nb$role]
-  nb <- nb[order(nb$m, nb$d, rank), , drop = FALSE]
-  nb <- nb[!duplicated(paste(nb$m, round(nb$d, 6))), , drop = FALSE]
-  regs <- nb[, c("m", "d", "T")]
-  rownames(regs) <- NULL
-  td <- tumor_deltas(regs, ref, di, dd)
-  tox <- toxicity_ok_draws(regs, ref, tx, limits, if (is.null(oar_fun)) NULL else oar_fun(regs, tx))
-  full <- cbind(summarize_draws(regs, td, tox, threshold), role = nb$role, listed = nb$role == "listed",
-                outside_data = nb$d > tumor_data_support()$d_max + 1e-9, stringsAsFactors = FALSE)
-  list(res = res, full = full, n_failed = length(failed))
+  full <- do.call(rbind, rows)
+  full <- full[order(full$m, full$d), , drop = FALSE]
+  rownames(full) <- NULL
+  full$listed <- full$role == "listed"
+  res$near_tie <- vapply(res$m, function(m) any(full$m == m & full$role == "near_tie"), logical(1))
+  attr(res, "grid") <- grid; attr(res, "rule") <- rule
+  list(res = res, full = full, method = SEARCH_METHOD)
 }

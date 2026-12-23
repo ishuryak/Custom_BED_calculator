@@ -25,7 +25,7 @@ MIGRATABLE_SELECTION <- c("2.5", "2.6")   # schema 1 files carry none
 MAX_GRID_ROWS <- 200000
 
 # Number of raw candidate regimens a search grid holds (before the days-saved filter), shared by
-# both replay checks (review 2026-10-26). The uncertainty search evaluates SEARCH_DRAWS draws per
+# both replay checks (review 2026-10-26). The uncertainty search evaluates every draw per
 # regimen, so its replay is bounded at UNC_MAX_GRID_ROWS, just above the largest grid the app can
 # request: a comparison of up to 100 fractions lets the slider span 1-99 fractions, and doses run
 # from 0.15 Gy (comparison 0.1 Gy) to 30 Gy in 0.05 Gy steps, 99 x 598 = 59,202 regimens.
@@ -540,7 +540,11 @@ write_export_zip <- function(file, sc, best, feasible) {
 # policy (`oar`); and, when a search was run with exactly these settings, the
 # search. search: list(rule, tox_share) or NULL. oar: the applied organ policy
 # (list(library, percents, ab)) or NULL when organ limits are not applied.
-uncertainty_scenario <- function(s, variant, tox_source, search = NULL, oar = NULL, draws_dir = DRAWS_DIR) {
+# display: list(tumor_criterion = "di" | "dd" | "both", control_baseline = percent) names what the page
+# showed for the evaluated regimen (review of 2026-12-23, item 2.4). It is part of the file's identity
+# when given. The search's own identity (run_key in the module) is built without it, so a display-only
+# change never invalidates a search.
+uncertainty_scenario <- function(s, variant, tox_source, search = NULL, oar = NULL, draws_dir = DRAWS_DIR, display = NULL) {
   man <- jsonlite::fromJSON(file.path(draws_dir, "draws_manifest.json"), simplifyVector = FALSE)
   f <- c(di = sprintf("tumor_di_%s.csv", variant), dd = sprintf("tumor_dd_%s.csv", variant))
   organ_ab <- if (is.null(oar)) c(cord = 2, oar = 3) else c(cord = oar$ab[["cord"]], oar = oar$ab[["oar"]])
@@ -565,7 +569,6 @@ uncertainty_scenario <- function(s, variant, tox_source, search = NULL, oar = NU
                variant = variant,
                draws = lapply(f, function(x) list(file = x, sha256 = man$files[[x]]$sha256, n_draws = man$files[[x]]$n_draws)),
                toxicity = list(source = tox_source, seed = TOXICITY_SEED, rng = TOXICITY_RNG, prior = toxicity_prior()),
-               search_draws = SEARCH_DRAWS,
                wording = "shares of simulated parameter draws under the stated models and priors"))
   if (!is.null(early_block(s$p))) {
     sc$early <- early_block(s$p, s$regimen, s$ref)
@@ -575,9 +578,15 @@ uncertainty_scenario <- function(s, variant, tox_source, search = NULL, oar = NU
     sc$search <- list(rule = search$rule, tox_share_min = search$tox_share / 100,
                       m_range = s$m_range, d_step = s$d_step, d_max = s$d_max,
                       min_days_saved = s$min_days, candidate_calendar = candidate_calendar(s$calendar),
-                      screen_draws = SEARCH_DRAWS,
-                      confirmation = "the screen's choice is re-checked on all draws; if it fails, the next-ranked dose is checked")
+                      method = SEARCH_METHOD, n_draws = man$files[[f[["di"]]]]$n_draws,
+                      tie_rule = "higher score, then the lower dose per fraction",
+                      near_tie = as.list(NEAR_TIE),
+                      scope = "exact for this grid and these draws; every grid row is evaluated on all draws")
   }
+  if (!is.null(display))
+    sc$display <- list(tumor_criterion = display$tumor_criterion, control_baseline_percent = display$control_baseline,
+                       joint_share_field = paste0("share_joint_", display$tumor_criterion),
+                       note = "share_joint is the both-models joint share; the search always requires both models")
   sc$scenario_id <- substr(digest::digest(enc2utf8(as.character(scenario_json(canonicalize(sc), FALSE))),
                                           algo = "sha256", serialize = FALSE), 1, 12)
   sc
@@ -632,6 +641,10 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
   if (identical(uv, "3.1"))
     replay_fail("uncertainty version 3.1 files used the version 3.1 draws, which were replaced in version 3.2 after ",
                 "every conditional DD fit was brought up to the full diagnostic gate. Run the analysis again in the app.")
+  if (identical(uv, "3.2"))
+    replay_fail("uncertainty version 3.2 files (app 4.7.0 and earlier) came from a search that screened the grid with a subset of the draws and ",
+                "could miss a qualifying dose, and they recorded the joint share for both models only, whatever criterion the page showed. ",
+                "They are not replayed. Run the analysis again in the app; the file's own numbers are unchanged and remain a record of that version.")
   if (!identical(uv, UNCERTAINTY_VERSION)) replay_fail("uncertainty version '", paste(uv, collapse = ","), "' is not this calculator's (", UNCERTAINTY_VERSION, ").")
   if (!identical(as.character(sc$schema_version), SCHEMA_VERSION)) replay_fail("schema version '", sc$schema_version, "' is not ", SCHEMA_VERSION, ".")
   if (!identical(as.character(sc$equation_version), EQUATION_VERSION)) replay_fail("equation version '", sc$equation_version, "' is not ", EQUATION_VERSION, ".")
@@ -658,7 +671,6 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
   now_prior <- jsonlite::fromJSON(scenario_json(toxicity_prior()), simplifyVector = TRUE)
   if (!isTRUE(all.equal(canonicalize(now_prior), canonicalize(tox$prior), tolerance = 1e-12)))
     replay_fail("the recorded toxicity prior differs from the one this calculator draws from.")
-  if (!same_num(u$search_draws, SEARCH_DRAWS)) replay_fail("the recorded number of screen draws is not ", SEARCH_DRAWS, ".")
   pf <- NULL
   pe <- apply_early_block(list(), sc$early, if (is.null(sc$early)) NULL else load_early_fit(draws_dir))   # research mode
   fitted_early <- early_is_relative(pe)
@@ -717,7 +729,7 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
     cal <- list(fx_per_week = fpw, start_weekday = check_num(cc$start_weekday, "candidate calendar start_weekday", 1, fpw, TRUE),
                 skip_days = integer())
     if (length(unlist(cc$skip_days)) > 0) replay_fail("candidate calendars have no skipped days.")
-    if (!same_num(s$screen_draws, SEARCH_DRAWS)) replay_fail("the recorded number of screen draws is not ", SEARCH_DRAWS, ".")
+    if (!identical(as.character(s$method), SEARCH_METHOD)) replay_fail("the recorded search method is not '", SEARCH_METHOD, "'.")
     search <- list(rule = check_choice(s$rule, "search rule", SELECTION_RULES),
                    tox_share_min = check_num(s$tox_share_min, "search tox_share_min", 0.5, 1),
                    m_range = as.integer(mr), d_step = check_num(s$d_step, "search d_step", 1e-3, 30),
@@ -732,23 +744,33 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
     if (fitted_early) early_fit_toxicity_draws(nrow(di), load_early_fit(draws_dir), seed) else toxicity_draws(nrow(di), seed)
   if (fitted_early) attr(tx, "calendar") <- pe$calendar_e
   oar_fun <- if (is.null(oar)) NULL else oar_draw_checker(load_constraints(), oar$percents, oar$library)
+  display <- NULL
+  if (!is.null(sc$display))
+    display <- list(tumor_criterion = check_choice(sc$display$tumor_criterion, "displayed tumor criterion", c("di", "dd", "both")),
+                    control_baseline = if (is.null(sc$display$control_baseline_percent) || length(sc$display$control_baseline_percent) == 0) NULL else
+                      check_num(sc$display$control_baseline_percent, "control baseline", 1, 99))
   list(reg = reg, ref = ref, threshold = threshold, limits = lim, di = di, dd = dd, tx = tx,
-       oar_fun = oar_fun, search = search)
+       oar_fun = oar_fun, search = search, display = display)
 }
 
 # Recompute an uncertainty scenario read back with jsonlite::fromJSON().
 # part "summary": the evaluated-regimen summary (evaluated_regimen_summary.csv);
 # part "search": the search with neighbors (search_with_neighbors.csv).
 # Strict: every recorded assumption must match this calculator.
-rerun_uncertainty <- function(sc, part = c("summary", "search"), draws_dir = DRAWS_DIR) {
+rerun_uncertainty <- function(sc, part = c("summary", "search", "control"), draws_dir = DRAWS_DIR) {
   part <- match.arg(part)
   v <- validate_uncertainty_scenario(sc, draws_dir)
+  if (part == "control") {
+    if (is.null(v$display) || is.null(v$display$control_baseline)) replay_fail("this file records no control baseline for the comparison.")
+    regs <- data.frame(m = v$reg$m, d = v$reg$d, T = v$reg$T)
+    return(conditional_control(tumor_deltas(regs, v$ref, v$di, v$dd), v$di$alpha, v$dd$alpha, v$display$control_baseline, v$threshold))
+  }
   if (part == "summary") {
     regs <- data.frame(m = v$reg$m, d = v$reg$d, T = v$reg$T)
     attr(regs, "calendar") <- regimen_calendar(v$reg)
     td <- tumor_deltas(regs, v$ref, v$di, v$dd)
     tox <- toxicity_ok_draws(regs, v$ref, v$tx, v$limits, if (is.null(v$oar_fun)) NULL else v$oar_fun(regs, v$tx))
-    return(summarize_draws(regs, td, tox, v$threshold))
+    return(add_display(summarize_draws(regs, td, tox, v$threshold), v$display))
   }
   if (is.null(v$search)) replay_fail("this file records no search (none was run with these settings).")
   s <- v$search
@@ -757,25 +779,48 @@ rerun_uncertainty <- function(sc, part = c("summary", "search"), draws_dir = DRA
                          calendar = s$calendar, tox_share_min = s$tox_share_min, oar_fun = v$oar_fun)$full
 }
 
-write_uncertainty_zip <- function(file, sc, summary, search_full = NULL) {
+# The joint share of the criterion the page showed, beside the three recorded ones.
+add_display <- function(summary, display) {
+  if (is.null(display)) return(summary)
+  summary$selected_criterion <- display$tumor_criterion
+  summary$share_joint_selected <- summary[[paste0("share_joint_", display$tumor_criterion)]]
+  summary
+}
+
+write_uncertainty_zip <- function(file, sc, summary, search_full = NULL, control = NULL) {
+  # An analysis whose toxicity part could not be evaluated is not packaged as a replayable result
+  # (review of 2026-12-23, item 2.1): the replay would refuse the same file.
+  if (!is.null(summary$tox_status) && any(summary$tox_status != "evaluated"))
+    stop("This analysis is incomplete and was not exported: ", sub("^not evaluable: ", "", summary$tox_status[1]),
+         ". Correct the treatment dates (or the comparison) and download again.", call. = FALSE)
+  summary <- add_display(summary, if (is.null(sc$display)) NULL else
+    list(tumor_criterion = sc$display$tumor_criterion, control_baseline = sc$display$control_baseline_percent))
   dir <- tempfile("bedunc"); dir.create(dir)
   on.exit(unlink(dir, recursive = TRUE))
   writeLines(scenario_json(sc), file.path(dir, "scenario.json"), useBytes = TRUE)
   utils::write.csv(summary, file.path(dir, "evaluated_regimen_summary.csv"), row.names = FALSE)
   if (!is.null(search_full)) utils::write.csv(search_full, file.path(dir, "search_with_neighbors.csv"), row.names = FALSE)
+  if (!is.null(control)) utils::write.csv(control, file.path(dir, "conditional_control.csv"), row.names = FALSE)
   writeLines(c(sprintf("HNSCC BED calculator %s, uncertainty analysis, scenario %s", APP_VERSION, sc$scenario_id),
                "",
                "Values are shares and quantiles of simulated parameter draws under the stated models and priors,",
                "not probabilities of tumor control or of safety. DI and DD are separate models, never averaged.",
+               "share_joint (= share_joint_both) requires both tumor models and every limit, draw by draw; share_joint_di and",
+               "share_joint_dd require one model. selected_criterion and share_joint_selected give the one the page showed.",
+               "n_invalid_early counts draws whose early BED or early baseline was not evaluable; they count as failures.",
                "scenario.json records the draws files (SHA-256), toxicity prior and seed, limits, threshold,",
                "the applied organ limits and, when the search was run with exactly these settings, the search.",
                if (is.null(search_full)) "No search is included: none was run with exactly these settings." else
-                 "search_with_neighbors.csv: role is listed, neighbor, or failed_full_check (the screen's choice failed on all draws).",
+                 "search_with_neighbors.csv: role is listed, near_tie (an eligible dose scoring within the stated near-tie distance) or neighbor.",
+               if (!is.null(search_full)) "The search evaluates every grid row on all draws. It is exact for this grid and these draws, not beyond them.",
                "Rerun in R from the app folder (refused if any recorded version or assumption differs):",
                "  source('R/bed_models.R'); source('R/schedule.R'); source('R/uncertainty.R'); source('R/oar.R'); source('R/export.R')",
                "  sc <- jsonlite::fromJSON('scenario.json')",
                "  rerun_uncertainty(sc)                   # evaluated_regimen_summary.csv",
-               if (!is.null(search_full)) "  rerun_uncertainty(sc, part = 'search')  # search_with_neighbors.csv"),
+               if (!is.null(search_full)) "  rerun_uncertainty(sc, part = 'search')  # search_with_neighbors.csv",
+               if (!is.null(control)) "  rerun_uncertainty(sc, part = 'control') # conditional_control.csv",
+               if (!is.null(control)) paste("conditional_control.csv: change in tumor control (percentage points) from the stated baseline, which is the user's",
+                                            "assumption for the comparison at one endpoint and follow-up time. Not a forecast for a patient.")),
              file.path(dir, "README.txt"))
   zip::zip(file, list.files(dir), root = dir)
 }

@@ -12,7 +12,7 @@ This is the research option, **Trial-count fit**. The default early-toxicity mod
 
 **What was estimated.** The model estimates the mucosal α/β, a fitted time-loss rate r (BED lost per day of treatment after onset), the slope and the chemotherapy adjustment. Some quantities were fixed instead:
 - **Onset:** fixed at day 7 for this scenario. Any onset earlier than the shortest arm cancels from the within-trial comparisons, so the data cannot place it there. A later onset (21 days) was fitted as a sensitivity analysis and changed little.
-- **Repair half-time:** fixed at 3.2 hours. Fits at 2 hours, 4 hours and complete repair gave nearly the same results.
+- **Repair half-time:** fixed at 3.2 hours. It is an assumption, not an estimate of this fit and not a confidence interval; the onset day is fixed in the same way, and only α/β and the time-loss rate are estimated. Fits at 2 hours, 4 hours and complete repair gave nearly the same results.
 
 **Priors (chosen in advance).**
 - Mucosal α/β: lognormal centered on 10 Gy (95% about 5 to 20 Gy).

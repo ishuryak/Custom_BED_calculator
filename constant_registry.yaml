@@ -111,11 +111,46 @@ constants:
       caveat's counts from the coded data.
     sites:
       - "R/v4_home.R:@all_patients = 6042"
-  search_draws:
-    value: 1000
+  # search_draws (1000) was removed in version 4.8.0: the uncertainty search evaluates every grid row
+  # on all draws, because a 1,000-draw screen discarded an eligible dose (review of 2026-12-23, 2.5).
+  # tests/testthat/test_v48_codex_review.R pins the dose the screen lost.
+  search_near_tie:
+    value: [0.1, 0.005]
     provenance: design
-    why: Draws used by the interactive uncertainty search (Monte Carlo standard error of a share at most 1.6 points); summaries use all draws.
-    sites: ["R/uncertainty.R:@^SEARCH_DRAWS <- "]
+    why: >
+      A dose within 0.1 Gy of the listed score (rule min_q10) or within 0.005 of its joint share
+      (20 of 4,000 draws) is shown as a near-tie, not as a meaningfully worse choice. About the Monte
+      Carlo standard error of a 10th percentile and of a share near 1.
+    sites: ["R/uncertainty.R:@^NEAR_TIE <- "]
+  late_scenario_low_ab_gy:
+    value: 0.85
+    provenance: literature
+    why: >
+      Late alpha/beta for severe bone injury after treatment of tonsil cancer, Withers et al. 1995
+      (PMID 7558944), 95% confidence interval -0.48 to 2.40 Gy. A named illustration on the late
+      scenario table only. No limit, search, prior or organ constraint uses it.
+    sites: ["R/bed_models.R:@^LATE_SCENARIO_LOW_AB <- "]
+  late_scenario_k_gy_per_day:
+    value: 0.29
+    provenance: derived
+    why: >
+      Loss of late tolerance per day of shortening, in Gy EQD2: Maciejewski et al. 1990 (PMID 2298613)
+      report 0.25 Gy per day at 2.5-Gy equivalents normalized with alpha/beta 1 Gy, and
+      0.25 * (1 + 2.5) / (1 + 2) = 0.2917. Illustration only, as above.
+    sites: ["R/bed_models.R:@^LATE_SCENARIO_K <- "]
+  late_scenario_onset_day:
+    value: 21
+    provenance: literature
+    why: Day beyond which Maciejewski et al. 1990 describe the late time effect (exact hinge, each arm).
+    sites: ["R/bed_models.R:@^LATE_SCENARIO_ONSET <- "]
+  tumor_ab_scenarios_gy:
+    value: [10, 13.7, 15, 25]
+    provenance: design
+    why: >
+      Tumor alpha/beta values of the main page's sensitivity table (review of 2026-12-23, T3): the
+      default, a value between it and the two published lower limits, and two higher scenarios.
+      Display only; the list itself uses the alpha/beta in Settings.
+    sites: ["R/v4_home.R:@^V4_TUMOR_AB_SCENARIOS <- "]
   fenwick_boundary:
     value: [69.5, 32.2, 3.5, 50]
     provenance: literature

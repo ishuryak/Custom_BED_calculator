@@ -418,8 +418,10 @@ test_that("M4: at a required toxicity share of 100% every listed regimen passes 
     expect_true(all(listed$share_tox >= 1 - 1e-12))
     expect_false(any(listed$m == 8 & abs(listed$d - 4.5) < 1e-9))
     expect_false(any(listed$m == 11 & abs(listed$d - 3.8) < 1e-9))
-    failed <- s[s$role == "failed_full_check", ]
-    expect_true(any(failed$m == 8 & abs(failed$d - 4.5) < 1e-9))
+    # 4.8.0: every dose is evaluated on all draws, so no dose passes a screen and then fails a full check.
+    # 8 x 4.5 Gy, which did so in 4.7.0, is simply not eligible (its own share is in the file as a neighbor or not at all).
+    expect_false("failed_full_check" %in% s$role)
+    expect_true(all(s$role %in% c("listed", "near_tie", "neighbor")))
     expect_true(grepl("all draws", html_of(output$`unc-search_msg`)))
   })
 })

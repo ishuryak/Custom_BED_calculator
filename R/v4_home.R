@@ -45,6 +45,65 @@ v4_regimens <- function(p, anchor = default_anchor(), standard = V4_STANDARD,
        reason = attr(s, "reason"), margins = margins)
 }
 
+# How the main list changes with the tumor alpha/beta (review of 2026-12-23, T3). The list is rebuilt
+# for each value with everything else unchanged: same anchor, standard, calendar, margins, early model
+# and grid. A calibrated DD model is recalibrated at the same anchor for each value (dd_setup() does
+# that from p), which the returned c_over_alpha records: a count of listed pairs alone cannot show a
+# stale calibration. A DD model entered directly (dd_mode "fitted") has its own constants and is NOT
+# recalibrated; recalibrated says which. Pairs are matched by fraction number and integer grid index,
+# never by a rounded total dose. Returns list(table = one row per alpha/beta, pairs = every pair of
+# every list with its flags and deltas, base = the reference alpha/beta).
+V4_TUMOR_AB_SCENARIOS <- c(10, 13.7, 15, 25)
+v4_pair_key <- function(m, d, step) paste(as.integer(m), as.integer(round(d / step)))
+v4_ab_sensitivity <- function(p, anchor = default_anchor(), abs = V4_TUMOR_AB_SCENARIOS, base = p$ab,
+                              standard = V4_STANDARD, margins = V4_MARGINS, grid = V4_GRID) {
+  abs <- unique(c(base, abs))
+  one <- function(b) {
+    q <- modifyList(p, list(ab = b))
+    x <- v4_regimens(q, anchor, standard, margins, grid)$rows
+    cal <- dd_setup(q, anchor)
+    list(b = b, rows = x, key = v4_pair_key(x$m, x$d, grid$d_step), c_over_alpha = cal$c_over_alpha, status = cal$status)
+  }
+  runs <- lapply(abs, one)
+  ref <- runs[[1]]
+  fmt_keys <- function(r, keys) { x <- r$rows[r$key %in% keys, , drop = FALSE]; if (nrow(x) == 0) "" else paste(sprintf("%d × %.2f", x$m, x$d), collapse = ", ") }
+  tab <- do.call(rbind, lapply(runs, function(r) {
+    lost <- setdiff(ref$key, r$key); added <- setdiff(r$key, ref$key)
+    data.frame(ab = r$b, n_pairs = nrow(r$rows),
+               m_min = if (nrow(r$rows)) min(r$rows$m) else NA_integer_, m_max = if (nrow(r$rows)) max(r$rows$m) else NA_integer_,
+               d_max = if (nrow(r$rows)) max(r$rows$d) else NA_real_,
+               n_lost = length(lost), n_added = length(added), n_both = sum(r$rows$qual_di & r$rows$qual_dd),
+               n_di_only = sum(r$rows$qual_di & !r$rows$qual_dd), n_dd_only = sum(!r$rows$qual_di & r$rows$qual_dd),
+               c_over_alpha = if (is.null(r$c_over_alpha)) NA_real_ else r$c_over_alpha,
+               lost = fmt_keys(ref, lost), added = fmt_keys(r, added), stringsAsFactors = FALSE)
+  }))
+  pairs <- do.call(rbind, lapply(runs, function(r) if (nrow(r$rows) == 0) NULL else
+    data.frame(ab = r$b, m = r$rows$m, d = r$rows$d, T = r$rows$T, key = r$key, d_di = r$rows$d_di, d_dd = r$rows$d_dd,
+               qual_di = r$rows$qual_di, qual_dd = r$rows$qual_dd, in_base = r$key %in% ref$key, stringsAsFactors = FALSE)))
+  list(table = tab, pairs = pairs, base = base, recalibrated = !identical(p$dd_mode, "fitted"),
+       survive_all = Reduce(intersect, lapply(runs, `[[`, "key")))
+}
+
+# The late scenarios of late_scenarios() counted over the main list (review of 2026-12-23, X1). Two
+# different questions are counted and must never share a label: how many listed doses raise the
+# scenario's late EQD2 by more than a fixed `fixed_eqd2` Gy over the standard, and how many exceed
+# the equivalent of the list's own late allowance (+margins$late Gy of BED at that scenario's
+# alpha/beta, which is margins$late * b / (b + 2) Gy EQD2). With a time term the second is a new
+# hypothetical comparison of time-adjusted scores that no limit of the calculator uses. Every row is
+# classified before rounding.
+v4_late_scenario_counts <- function(rows, standard = V4_STANDARD, ab_l = 3, margins = V4_MARGINS, fixed_eqd2 = 3) {
+  sc <- late_scenarios(standard, standard, ab_l)[, c("scenario", "b", "k", "active")]
+  out <- lapply(seq_len(nrow(sc)), function(i) {
+    z <- late_scenario_eqd2(rows$m, rows$d, rows$T, sc$b[i], sc$k[i]) -
+      late_scenario_eqd2(standard$m, standard$d, standard$T, sc$b[i], sc$k[i])
+    allow <- margins$late * sc$b[i] / (sc$b[i] + 2)
+    data.frame(sc[i, ], n = nrow(rows), delta_min = if (nrow(rows)) min(z) else NA_real_, delta_max = if (nrow(rows)) max(z) else NA_real_,
+               n_above_fixed = sum(z > fixed_eqd2 + 1e-9), fixed_eqd2 = fixed_eqd2,
+               n_above_allowance = sum(z > allow + 1e-9), allowance_eqd2 = allow, stringsAsFactors = FALSE)
+  })
+  do.call(rbind, out)
+}
+
 # Contiguous runs of a sorted grid: list of c(lo, hi). Two values belong to one
 # run when they are one grid step apart (review F01 of 2026-10-31: a future
 # setting with a gap must not be shown as one unbroken range).
@@ -589,13 +648,25 @@ V4_TRANSFER_SCOPE <- v4_transfer_scope()
 
 # What the main list answers, shown under it and in its download (review P2.2, 2026-12-16).
 # When the prescription-level late limit also covers an organ (decision of 2026-12-16 on the internal
-# review): with the same fraction f of the prescription dose in both plans, the organ's late BED change
-# f*dD + f^2*dQ/(a/b) is convex in f on [0, 1] when dQ > 0, so it is at most max(0, the prescription
-# change). With a larger fraction in the new plan it can exceed the limit (tests/testthat/test_v47_aria_review.R).
-LATE_COVERAGE_NOTE <- paste("The late limit also holds for an organ that receives the same fraction of the prescription dose",
-                            "in both plans, but not for one that receives a larger fraction in the new schedule's plan.")
+# review, narrowed by the review of 2026-12-23, item 2.6). For ONE tissue point receiving the same
+# fraction f of each prescription, 0 <= f <= 1, with equal fractions, complete repair, no time term and
+# the same alpha/beta b in both plans, the late BED change is f*dD + f^2*dQ/b (Q = sum of d_i^2). It is
+# convex in f, so on [0, 1] it is at most the larger of 0 and the prescription change: the limit bounds
+# the INCREASE at such a point, not an injury level. It does not hold for a hot spot (f > 1), for a
+# point receiving a larger fraction in the new plan, or for an organ's mean (a mean fraction does not
+# fix the distribution). tests/testthat/test_v48_codex_review.R has the counterexamples.
+LATE_COVERAGE_NOTE <- paste("This late limit compares prescription doses. For a tissue point at the same 0-100% of each prescription,",
+                            "it also bounds the increase under the same late model and α/β. Hot spots, different dose",
+                            "distributions and individual organ constraints need a separate plan comparison.")
+# Where the tumor evidence comes from (review of 2026-12-23, T2), for the main page and its download.
+TUMOR_EVIDENCE_NOTE <- paste("Most tumor evidence here comes from radiotherapy without concurrent chemotherapy. The effect of",
+                             "shortening treatment with systemic therapy remains uncertain. Treatment interruptions and planned",
+                             "acceleration are different comparisons.")
+# What the early BED is and is not (review of 2026-12-23, X6).
+EARLY_SCOPE_NOTE <- paste("Early BED is a schedule comparison at the prescription dose. The model does not estimate the effect",
+                          "of an individual drug regimen.")
 MAIN_LIST_SCOPE <- paste("These schedules meet prescription-level model criteria. The list does not use organ doses.",
-                         LATE_COVERAGE_NOTE,
+                         LATE_COVERAGE_NOTE, TUMOR_EVIDENCE_NOTE,
                          "Check a candidate against a matched plan and the relevant target and organ constraints.",
                          "No patient toxicity probability is estimated.")
 

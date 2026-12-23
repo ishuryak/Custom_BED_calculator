@@ -55,10 +55,21 @@ oar_ui <- function(id) {
           "Use of real plans in a study may need institutional review board approval."),
       fileInput(ns("dvh_file"), "Cumulative DVH: Eclipse-style text export, or a CSV with dose and volume columns (max 2 MB)",
                 accept = c(".txt", ".csv", ".dvh")),
-      numericInput(ns("dvh_total"), "Prescription total dose of the plan the DVH comes from (Gy)", 70, 1, 200, 0.5),
-      helpText("DVH doses are scaled to the evaluated regimen by its total dose divided by the plan's, and evaluated",
-               "at the evaluated regimen's number of fractions (the plan's own number of fractions is not used).",
-               "Mean-dose limits are compared with the physical mean of the scaled DVH. A mean in EQD2 computed bin by bin, where shown, is illustrative and does not set the status."),
+      # No default source prescription (review of 2026-12-23, item 2.3): 70 Gy used to be assumed, and the
+      # plan's number of fractions was not asked for, so a 55 Gy plan could be labelled a source review.
+      layout_columns(col_widths = c(4, 4, 4),
+        numericInput(ns("dvh_total"), "Source plan: prescription total dose (Gy)", NA, 1, 200, 0.5),
+        numericInput(ns("dvh_fx"), "Source plan: number of fractions", NA, 1, 100, 1),
+        radioButtons(ns("dvh_intent"), "Use the DVH as", selected = character(0),
+                     c("a review of the source plan (same dose and fractions as the evaluated regimen)" = "source",
+                       "a projection to the evaluated regimen (doses scaled by the prescription)" = "projection"))),
+      checkboxInput(ns("dvh_single"), "The DVH is one plan delivered in one course, with the same number of fractions throughout (no sequential boost or summed replan)", FALSE),
+      helpText("A review compares the plan as exported. A projection multiplies every dose by the evaluated total dose divided by",
+               "the plan's and evaluates it at the evaluated number of fractions: it assumes the dose distribution scales with the",
+               "prescription, which a replan need not do. Mean-dose limits are compared with the physical mean of the DVH.",
+               "A mean in EQD2 computed bin by bin, where shown, is illustrative and does not set the status.",
+               "A % DVH must start at 100% (within 0.5 percentage points); a cc DVH must start at 0 Gy with the structure's total volume.",
+               "Check the first export against the planning system's own mean, maximum and total volume before relying on it."),
       uiOutput(ns("dvh_msg"))),
     h5("Organ doses"),
     helpText(textOutput(ns("unit_hint"), inline = TRUE)),
@@ -116,24 +127,27 @@ oar_server <- function(id, settings) {
       f <- input$dvh_file
       res <- tryCatch(read_dvh_upload(f$datapath, f$size), error = function(e) e)
       unlink(f$datapath)  # delete Shiny's temporary upload file at once
+      # A refused file leaves nothing of the previous one: curves, structure mapping and the confirmation
+      # of how the DVH is used are all cleared, and a new file starts unmapped and unconfirmed.
+      ch <- c("(not assessed)" = "", if (!inherits(res, "error")) stats::setNames(names(res), names(res)))
+      for (k in OAR_ORGANS$key) updateSelectInput(session, paste0("s_", k), choices = ch, selected = "")
+      updateRadioButtons(session, "dvh_intent", selected = character(0))
+      updateCheckboxInput(session, "dvh_single", value = FALSE)
       if (inherits(res, "error")) { dvh(NULL); dvh_error(conditionMessage(res)); return() }
       dvh(res); dvh_error(NULL)
-      ch <- c("(not assessed)" = "", stats::setNames(names(res), names(res)))
-      for (k in OAR_ORGANS$key) updateSelectInput(session, paste0("s_", k), choices = ch)
+    })
+    source_plan <- reactive({
+      r <- settings()$regimen
+      dvh_source_plan(input$dvh_total, input$dvh_fx, input$dvh_single, input$dvh_intent, r$m, r$d)
     })
     output$dvh_msg <- renderUI({
       if (!is.null(dvh_error())) return(div(class = "alert alert-danger", dvh_error()))
       if (!is.null(dvh())) {
-        r <- settings()$regimen
-        sc <- if (is.numeric(input$dvh_total) && is.finite(input$dvh_total) && input$dvh_total > 0) r$m * r$d / input$dvh_total else NA
+        sp <- source_plan()
         tagList(helpText(sprintf("Read %d structure%s: %s. Assign them to organs below.", length(dvh()),
                                  if (length(dvh()) > 1) "s" else "", paste(names(dvh()), collapse = ", "))),
-                helpText(if (is.na(sc)) "Enter the source plan's prescription total dose." else if (isTRUE(all.equal(sc, 1)))
-                  sprintf("Source plan %g Gy, evaluated %g Gy: scale 1, a review of the source plan at %d fractions.",
-                          input$dvh_total, r$m * r$d, as.integer(r$m)) else
-                  sprintf(paste("Source plan %g Gy, evaluated %g Gy in %d fractions: doses multiplied by %.4f. This is a",
-                                "projection that assumes the plan scales with the prescription, not a measured plan."),
-                          input$dvh_total, r$m * r$d, as.integer(r$m), sc)))
+                div(class = if (!sp$ok) "alert alert-warning" else if (identical(sp$mode, "projection")) "alert alert-warning" else "alert alert-info",
+                    sp$text))
       }
     })
     output$unit_hint <- renderText(switch(input$mode,
@@ -154,10 +168,13 @@ oar_server <- function(id, settings) {
         if (input$mode == "dvh") {
           s <- input[[paste0("s_", k)]]
           if (is.null(dvh()) || is.null(s) || !nzchar(s) || is.null(dvh()[[s]])) next
-          validate(need(is.numeric(input$dvh_total) && is.finite(input$dvh_total) && input$dvh_total > 0,
-                        "Enter the plan's prescription dose."))
+          # The use of the DVH is settled for the evaluated regimen (source review or explicit projection)
+          # before any status is calculated. For another schedule (the published regimens table, which is
+          # % mode only) the same explicit projection applies.
+          sp <- dvh_source_plan(input$dvh_total, input$dvh_fx, input$dvh_single, input$dvh_intent, m, d)
+          validate(need(sp$ok, sp$text))
           x <- dvh()[[s]]
-          scale <- m * d / input$dvh_total
+          scale <- sp$scale
           out[[k]] <- list(mode = "dvh", value = data.frame(dose = x$dose * scale, volume = x$volume))
         } else {
           if (input$mode == "gy") v <- input[[paste0("g_", k)]]
@@ -280,6 +297,16 @@ oar_server <- function(id, settings) {
                          OAR_LIBRARY_META[[input$library]]$version, ab()[["cord"]], ab()[["oar"]], OAR_VERSION),
                  paste("#", oar_coverage_text(coverage())),
                  paste("#", oar_count_text(t, coverage())),
+                 sprintf("# Organ doses entered as: %s.", c(percent = "% of the prescription", gy = "Gy in the evaluated regimen", dvh = "a dose-volume histogram")[[input$mode]]),
+                 if (identical(input$mode, "dvh")) {
+                   sp <- source_plan()
+                   c(sprintf("# DVH use: %s", if (sp$ok) sp$text else "not settled"),
+                     sprintf("# Source plan %g Gy in %g fractions; evaluated %g Gy in %d fractions; dose scale %s; projection: %s.",
+                             input$dvh_total, input$dvh_fx, r$m * r$d, as.integer(r$m),
+                             if (sp$ok) sprintf("%.6f", sp$scale) else "not available",
+                             if (sp$ok) c(source = "no", projection = "YES")[[sp$mode]] else "not available"))
+                 },
+                 sprintf("# Constraint library SHA-256 %s. Column source_n is the constraint's own number of fractions, not the plan's.", attr(lib, "sha256")),
                  "# Uploaded DVH content is not included in this file.")
         writeLines(hdr, file)
         suppressWarnings(utils::write.table(t, file, sep = ",", row.names = FALSE, append = TRUE))
@@ -287,6 +314,7 @@ oar_server <- function(id, settings) {
 
     reactive(list(
       table = tab(), library = input$library, ab = ab(), coverage = coverage(),
+      dvh_use = if (identical(input$mode, "dvh") && !is.null(dvh())) source_plan() else NULL,
       percents = if (input$mode == "percent") {
         p <- lapply(stats::setNames(OAR_ORGANS$key, OAR_ORGANS$key), function(k) input[[paste0("v_", k)]])
         p[vapply(p, function(v) is.numeric(v) && length(v) == 1 && is.finite(v), logical(1))]

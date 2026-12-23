@@ -129,13 +129,6 @@ export_filename <- function(analysis, id, date = Sys.Date()) {
   sprintf("bed_v%s_%s_%s_%s.zip", APP_VERSION, analysis, id, format(date))
 }
 
-# BED unit for a tissue alpha/beta: Gy with a subscript for the conventional
-# 10 Gy and 3 Gy, otherwise the alpha/beta spelled out.
-bed_unit <- function(ab) {
-  if (isTRUE(all.equal(ab, 10))) "Gy\u2081\u2080" else if (isTRUE(all.equal(ab, 3))) "Gy\u2083" else
-    sprintf("Gy (\u03b1/\u03b2 = %g Gy)", ab)
-}
-
 # Explanation of an empty search, shared by the candidate and agreement tabs.
 reason_text <- function(reason, criterion = "either") {
   if (is.null(reason)) return(NULL)
@@ -296,6 +289,15 @@ V45_PAGES <- list(
                "depend on cell killing. EQD2 is the equivalent dose in 2-Gy fractions.",
                "Model outputs for hypothesis generation, not treatment recommendations."),
       div(class = "table-scroll", style = "overflow-x: auto;", tableOutput("results")),
+      h5("Late toxicity under other published assumptions (illustration)"),
+      div(class = "table-scroll", style = "overflow-x: auto;", tableOutput("late_scenarios")),
+      helpText("Only the first row is used by the calculator's limits. The others ask how the same comparison would look if a late",
+               "endpoint had a low α/β (0.85 Gy was estimated for severe bone injury in one historical series, 95% CI −0.48 to 2.40),",
+               "or if shortening the course cost late tolerance (about 0.29 Gy EQD2 per day beyond day 21, from one historical series",
+               "of oral cavity and oropharynx treatments). The last row applies both at once, which neither series estimated.",
+               "A positive difference means the evaluated regimen scores higher than the comparison. These rows are stress tests of a",
+               "prescription-level comparison. They do not estimate how often injury occurs, they do not bound every plausible",
+               "outcome, and organ constraints are not adjusted for time."),
       caveat_strip("caveat-results"),
       uiOutput("verdicts"),
       uiOutput("acute_zone"),
@@ -477,6 +479,7 @@ v4_home <- function() {
     DTOutput("home_table", fill = FALSE),
     p(class = "v4-hint v4-scope", MAIN_LIST_SCOPE),
     uiOutput("home_footnotes"),
+    uiOutput("home_sensitivity"),
     uiOutput("home_detail"),
     uiOutput("home_plot_ui"),
     div(class = "d-flex flex-wrap gap-2 align-items-center",
@@ -646,8 +649,9 @@ server <- function(input, output, session) {
   with_early_model <- function(p) {
     if (!identical(input$early_model, "fitted")) return(p)
     validate(need(isTRUE(EARLY_FIT$ok), paste0("The trial-count fit is not available: ", EARLY_FIT$reason, ".")))
-    cal <- tryCatch(candidate_calendar(calendar()), error = function(e) default_calendar())
-    fitted_early_params(p, EARLY_FIT, calendar = cal)
+    # The entered calendar, never a silent default (review of 2026-12-23, item 2.1): an invalid calendar
+    # entry stops here with its own message.
+    fitted_early_params(p, EARLY_FIT, calendar = candidate_calendar(calendar()))
   }
 
   output$early_model_note <- renderUI({
@@ -657,13 +661,14 @@ server <- function(input, output, session) {
     div(class = "alert alert-info v4-research-banner",
       tags$strong("Research model in use for early toxicity. "),
       sprintf(paste("Fitted to severe (grade 3 or worse, or confluent) acute mucositis counts in 22 randomized trials (51 arms):",
-                    "mucosal α/β %.1f Gy, fitted time-loss rate %.2f Gy of BED per day from day %g (fixed for this scenario),",
-                    "%.1f-hour repair between fractions according to their time intervals (posterior medians)."),
+                    "mucosal α/β %.1f Gy and time-loss rate %.2f Gy of BED per day (both estimated; posterior medians),",
+                    "from day %g and with a %.1f-hour repair half-time between fractions (both fixed assumptions, not estimated)."),
               pt$ab_e, pt$r_e, pt$Tk_e, pt$h_e),
       " It predicted held-out trials better on average than Fowler's parameters, but its advantage came mostly from",
       " accelerated trials: for shorter hypofractionated courses the evidence is mixed (HYPNO depends on its",
       " chemotherapy, ELAN-RT favored Fowler). The +5 limit is a numerical margin on this model's BED scale. Its",
-      " clinical risk meaning is not established. Fowler 2003 remains the default.",
+      " clinical risk meaning is not established. Fowler 2003 remains the default. ", EARLY_SCOPE_NOTE,
+      " The trial-count model uses its own exposure scale, which is not Gy₁₀.",
       tags$span(class = "text-muted small", sprintf(" Model %s.", EARLY_FIT$model_id)))
   })
 
@@ -747,10 +752,10 @@ server <- function(input, output, session) {
     div(class = "alert alert-info",
       tags$strong("Trial-count fit in use (research). "), "These values are fixed by the fit and cannot be edited here:",
       tags$ul(
-        tags$li(sprintf("Mucosal α/β: %.4f Gy", pt$ab_e)),
-        tags$li(sprintf("Fitted time-loss rate: %.4f Gy of BED per day after onset", pt$r_e)),
-        tags$li(sprintf("Onset: day %g (elapsed, fixed for this scenario)", pt$Tk_e)),
-        tags$li(sprintf("Repair half-time between fractions: %g hours", pt$h_e))),
+        tags$li(sprintf("Mucosal α/β: %.4f Gy (estimated)", pt$ab_e)),
+        tags$li(sprintf("Time-loss rate: %.4f Gy of BED per day after onset (estimated)", pt$r_e)),
+        tags$li(sprintf("Onset: day %g (elapsed; a fixed assumption, not estimated)", pt$Tk_e)),
+        tags$li(sprintf("Repair half-time between fractions: %g hours (a fixed assumption, not estimated)", pt$h_e))),
       sprintf("Posterior medians of model %s. ", EARLY_FIT$model_id),
       "The Fowler 2003 fields are hidden and not used. Switch back to Fowler 2003 on the main page to edit them.")
   })
@@ -883,10 +888,23 @@ server <- function(input, output, session) {
     out
   }, striped = TRUE, bordered = TRUE, align = "lrrr")
 
+  output$late_scenarios <- renderTable({
+    r <- regimen(); rf <- ref(); p <- params()
+    x <- late_scenarios(r, rf, p$ab_l, if (identical(choice_or("late_mode", "reference"), "reference")) checked("tol_late") else NULL)
+    data.frame(Assumption = ifelse(x$active, paste(x$scenario, "(used by the limits)"), x$scenario),
+               `α/β (Gy)` = sprintf("%g", x$b), `Time term (Gy EQD2 per day after day 21)` = sprintf("%g", x$k),
+               `This regimen (Gy EQD2)` = sprintf("%.2f", x$eqd2), `Comparison (Gy EQD2)` = sprintf("%.2f", x$eqd2_ref),
+               `Difference (Gy EQD2)` = sprintf("%+.2f", x$delta_eqd2),
+               `The late allowance in these units (Gy EQD2)` = ifelse(is.na(x$allowance_eqd2),
+                                                                     ifelse(x$k > 0, "none: no limit uses a time term", "not a comparison-based limit"),
+                                                                     sprintf("%+.2f", x$allowance_eqd2)),
+               check.names = FALSE)
+  }, striped = TRUE, bordered = TRUE)
+
   output$verdicts <- renderUI({
     b <- both()
-    word <- function(x, y) {
-      if (is.na(x) || is.na(y)) "not available" else if (x <= 0 || y <= 0) "not evaluable (a BED is not positive)" else
+    word <- function(x, y, signed = FALSE) {
+      if (is.na(x) || is.na(y)) "not available" else if (!signed && (x <= 0 || y <= 0)) "not evaluable (a BED is not positive)" else
         if (x > y + VERDICT_TOL) "higher" else if (x < y - VERDICT_TOL) "lower" else
           sprintf("about the same (within %g Gy)", VERDICT_TOL)
     }
@@ -894,7 +912,8 @@ server <- function(input, output, session) {
       sprintf(paste("Compared with the comparison regimen (model values): tumor BED is %s under DI",
                     "and %s under DD. Early toxicity BED is %s, and late toxicity BED is %s."),
               word(b$bed_di[1], b$bed_di[2]), word(b$bed_dd[1], b$bed_dd[2]),
-              word(b$bed_early[1], b$bed_early[2]), word(b$bed_late[1], b$bed_late[2])))
+              # the trial-count fit is a relative score: a negative value is compared like any other
+              word(b$bed_early[1], b$bed_early[2], signed = early_is_relative(params())), word(b$bed_late[1], b$bed_late[2])))
   })
 
   # Unit label for early BED: Gy10 only when the mucosal alpha/beta is 10 Gy.
@@ -902,7 +921,8 @@ server <- function(input, output, session) {
 
   output$neg_warning <- renderUI({
     b <- both()
-    v <- unlist(b[, c("bed_di", "bed_dd", "bed_early")])
+    # The trial-count fit's early score is relative and may be negative; only Fowler's BED must be positive.
+    v <- unlist(b[, c("bed_di", "bed_dd", if (!early_is_relative(params())) "bed_early")])
     if (any(v < 0, na.rm = TRUE))
       div(class = "alert alert-warning",
           "Some BEDs are negative: with these parameters the repopulation loss exceeds the cell-killing term.",
@@ -940,7 +960,8 @@ server <- function(input, output, session) {
     txt2 <- sprintf(paste("Fenwick et al. (2008) boundary on cell-kill BED (α/β 10 Gy, no repopulation",
                           "term, chemotherapy not included): this regimen %s; comparison %s."),
                     fw(r$m, r$d, r$T), fw(rf$m, rf$d, rf$T))
-    tagList(tags$p(class = "text-muted", txt), tags$p(class = "text-muted", txt2))
+    tagList(tags$p(class = "text-muted", txt), tags$p(class = "text-muted", txt2),
+            tags$p(class = "text-muted", EARLY_SCOPE_NOTE, "The optional chemotherapy setting changes the Fowler zone only."))
   })
 
   bench <- reactive({
@@ -1122,7 +1143,7 @@ server <- function(input, output, session) {
                `Early EQD2` = s$eqd2_early, `Late EQD2` = s$eqd2_late,
                `Early limit minus regimen` = s$early_slack, `Late limit minus regimen` = s$late_slack,
                flag = ifelse(s$beyond_precedent, "yes", ""),
-               `Outside the tumor data` = ifelse(s$d > tumor_data_support()$d_max + 1e-9, "yes", ""),
+               `Outside the tumor data` = ifelse(outside_tumor_dose(s$d), "yes", ""),
                `Next dose step would exceed` = s$next_step, check.names = FALSE)
     names(out)[names(out) == "flag"] <- PRECEDENT_HEADER
     for (k in c("DI", "DD", "early", "late")) {
@@ -1419,9 +1440,8 @@ server <- function(input, output, session) {
     p <- params(); an <- anchor()
     dd <- if (identical(p$dd_mode, "fitted")) "DD values entered directly (not calibrated)" else sprintf("DD calibrated at %s", regimen_text(an))
     sup <- tumor_data_support()
-    extrap <- if (r$d > sup$d_max + 1e-9 || r$d < sup$d_min - 1e-9)
-      tags$div(tags$strong("Extrapolation: "), sprintf("%g Gy per fraction is outside the tumor data (%g-%g Gy per fraction).",
-                                                      r$d, sup$d_min, sup$d_max))
+    rng_txt <- tumor_range_text(r$d, r$T, sup)
+    extrap <- if (length(rng_txt)) tags$div(tags$strong("Extrapolation: "), paste0(paste(rng_txt, collapse = "; "), "."))
     div(class = "alert alert-primary", style = "padding:0.45rem 0.8rem; margin-bottom:0.5rem;",
         tags$strong("Evaluating "), regimen_text(r), tags$strong(" against "), regimen_text(rf),
         sprintf(" · tumor threshold %+g Gy · %s · tumor values: %s", checked("min_gain"), dd,
@@ -1435,12 +1455,17 @@ server <- function(input, output, session) {
     r0 <- compute_all(rf$m, rf$d, rf$T, p, anchor(), regimen_calendar(rf))
     early <- if (isTRUE(ta$fenwick)) NA_real_ else if (is.null(ta$early_cap)) r0$bed_early + ta$tol_early else ta$early_cap
     late <- if (is.null(ta$late_cap)) r0$bed_late + ta$tol_late else ta$late_cap
-    list(early = early, late = late, fenwick = isTRUE(ta$fenwick))
+    list(early = early, late = late, fenwick = isTRUE(ta$fenwick), eval = early_eval())
+  })
+  # The early limit of the evaluated regimen, from the one shared evaluator (review of 2026-12-23, item 2.2).
+  early_eval <- reactive({
+    early_limit_eval(params(), input$early_mode, regimen(), ref(), tol = checked("tol_early"),
+                     chemo = isTRUE(input$chemo), anchor = anchor())
   })
   output$early_limit_value <- renderUI({
-    lv <- limit_values()
-    helpText(if (lv$fenwick) "Value: depends on each regimen's overall time (Fenwick boundary)." else
-      sprintf("Value now: %.2f %s.", lv$early, bed_unit(params()$ab_e)))
+    e <- early_limit_eval(params(), input$early_mode, ref(), ref(), tol = checked("tol_early"), chemo = isTRUE(input$chemo), anchor = anchor())
+    helpText(if (identical(input$early_mode, "fenwick")) "Value: depends on each regimen's overall time (Fenwick boundary on cell-kill BED)." else
+      if (is.na(e$threshold)) sprintf("Not available: %s.", e$reason) else sprintf("Value now: %.2f %s.", e$threshold, e$unit))
   })
   output$late_limit_value <- renderUI(helpText(sprintf("Value now: %.2f %s.", limit_values()$late, bed_unit(params()$ab_l))))
 
@@ -1464,12 +1489,9 @@ server <- function(input, output, session) {
                       tumor_deltas(data.frame(m = r$m, d = r$d, T = r$T), rf, di, dd))
     }, error = function(e) NULL)
     rng <- function(med, lo, hi) if (is.null(unc)) "not available" else sprintf("%s (%s to %s)", fmt_half(med), fmt_half(lo), fmt_half(hi))
-    st <- function(x, lim) if (is.na(lim)) "see All BED values" else if (x <= lim + 1e-9) sprintf("within (limit %.1f)", lim) else sprintf("exceeds (limit %.1f)", lim)
+    st <- function(x, lim) if (is.na(x) || is.na(lim)) "not available" else if (x <= lim + 1e-9) sprintf("within (limit %.1f)", lim) else sprintf("exceeds (limit %.1f)", lim)
     dd_same <- !identical(p$dd_mode, "fitted") && isTRUE(all.equal(c(rf$m, rf$d, rf$T), c(anchor()$m, anchor()$d, anchor()$T)))
-    early_st <- if (lv$fenwick) {
-      lim <- fenwick_limit(r$T)
-      if (is.na(lim)) "outside the Fenwick range" else st(fenwick_cell_kill(r$m, r$d), lim)
-    } else st(b$bed_early[1], lv$early)
+    early_st <- early_limit_text(lv$eval)
     rows <- data.frame(
       Quantity = c(sprintf("Tumor BED, DI (%s)", bed_unit(p$ab)), sprintf("Tumor BED, DD (%s)", bed_unit(p$ab)),
                    sprintf("Acute mucosal BED (%s)", bed_unit(p$ab_e)), sprintf("Late BED at the prescription dose (%s)", bed_unit(p$ab_l))),
@@ -1510,7 +1532,9 @@ server <- function(input, output, session) {
             # audit 2026-10-26: the status alone can hide an alpha/beta-dependent result or the
             # cross-fractionation limitation of a physical mean comparison
             ifelse(mean_m, "; physical source limit, the effect of the changed fractionation is not validated",
-                   ifelse(nzchar(o$flip), paste0("; over the α/β range: ", o$flip), ""))),
+                   ifelse(nzchar(o$flip), paste0("; over the α/β range: ", o$flip), "")),
+            # a scaled DVH is a projection, never the source plan (review of 2026-12-23, item 2.3)
+            if (identical(tryCatch(oar()$dvh_use$mode, error = function(e) NULL), "projection")) "; PROJECTION from a scaled DVH, not a measured plan" else ""),
           check.names = FALSE) |>
           stats::setNames(names(rows)))
       }
@@ -1521,9 +1545,9 @@ server <- function(input, output, session) {
   output$report_notes <- renderUI({
     r <- regimen(); sup <- tumor_data_support()
     tagList(
-      if (r$d > sup$d_max + 1e-9 || r$d < sup$d_min - 1e-9)
-        div(class = "alert alert-warning", sprintf(paste("%g Gy per fraction is outside the tumor data the models were fitted to (%g-%g Gy",
-                                                         "per fraction): tumor BEDs at this fraction size are extrapolations."), r$d, sup$d_min, sup$d_max)),
+      if (length(tumor_range_text(r$d, r$T, sup)))
+        div(class = "alert alert-warning", paste0(paste(tumor_range_text(r$d, r$T, sup), collapse = "; "),
+                                                  ": tumor BEDs here are extrapolations beyond the trials the models were fitted to.")),
       if (isTRUE(tryCatch(any(oar()$table$entered), error = function(e) FALSE)))
         helpText(oar_coverage_text(oar()$coverage)),
       helpText("The refit column uses its own fitted parameters. It does not show uncertainty around the preset selected in Model settings."),
@@ -1536,7 +1560,9 @@ server <- function(input, output, session) {
   # Compare regimens side by side (quantities as rows).
   output$compare_table <- renderTable({
     p <- params(); rf <- ref(); r <- regimen(); a <- anchor()
-    regs <- list(list(name = paste("Evaluated:", regimen_text(r)), m = r$m, d = r$d, T = r$T))
+    # The evaluated regimen keeps its own calendar (review of 2026-12-23, item 2.1): without it a
+    # six-day week lost its dates here and the trial-count fit showed no early BED.
+    regs <- list(c(list(name = paste("Evaluated:", regimen_text(r))), r[c("m", "d", "T", "calendar")]))
     for (k in 1:3) {
       m <- checked(sprintf("cmp%d_m", k)); d <- checked(sprintf("cmp%d_d", k))
       regs[[length(regs) + 1]] <- list(name = sprintf("%s: %s", LETTERS[k], regimen_text(list(m = m, d = d, T = overall_time(m)))),
@@ -1551,14 +1577,14 @@ server <- function(input, output, session) {
       v <- compute_all(x$m, x$d, x$T, p, a, regimen_calendar(x))
       c(sprintf("%d × %g Gy", x$m, x$d), sprintf("%g", x$m * x$d), sprintf("%g", x$T),
         tumor_delta_txt(v$bed_di, r0$bed_di), tumor_delta_txt(v$bed_dd, r0$bed_dd),
-        sprintf("%.1f", v$bed_early), sprintf("%.1f", v$bed_late),
-        if (x$d > tumor_data_support()$d_max + 1e-9) "yes" else "no")
+        if (is.na(v$bed_early)) "not available (needs the treatment dates)" else sprintf("%.1f", v$bed_early), sprintf("%.1f", v$bed_late),
+        if (outside_tumor_dose(x$d)) "yes" else "no", if (outside_tumor_time(x$T)) "yes" else "no")
     })
     out <- data.frame(Quantity = c("Schedule", "Total dose (Gy)", "Overall time (days)",
                                    sprintf("Δ tumor BED DI vs %s (%s)", regimen_text(rf), bed_unit(p$ab)),
                                    sprintf("Δ tumor BED DD vs %s (%s)", regimen_text(rf), bed_unit(p$ab)),
                                    sprintf("Acute BED (%s)", bed_unit(p$ab_e)), sprintf("Late BED (%s)", bed_unit(p$ab_l)),
-                                   "Dose per fraction outside the tumor data"),
+                                   "Dose per fraction outside the tumor data", "Overall time outside the tumor data"),
                       do.call(cbind, cols), check.names = FALSE)
     names(out)[-1] <- vapply(regs, `[[`, "", "name")
     out
@@ -1833,6 +1859,54 @@ server <- function(input, output, session) {
         "(50.9%%); weekly cisplatin was permitted and given to about 75%%. HYPNO compared 55 Gy in 20 fractions with",
         "66 Gy in 33 fractions given 6 a week (208 of 380 evaluable, 54.7%%), not with 35 × 2 Gy. The modeled BED is",
         "not an observed toxicity rate."), data_support$d_max, hy, bed_unit(params()$ab_e)))))
+  })
+
+  # Sensitivity of the main list (review of 2026-12-23, T3 and X1), shown with Details. Neither table
+  # changes the list: they show which listed doses depend on the tumor alpha/beta and on the late model.
+  # A data frame as a static HTML table. renderTable() inside renderUI() returns a render function, not
+  # HTML, and shows nothing.
+  static_table <- function(df) tags$table(class = "table table-sm table-striped table-bordered small",
+    tags$thead(tags$tr(lapply(names(df), tags$th))),
+    tags$tbody(lapply(seq_len(nrow(df)), function(i) tags$tr(lapply(df[i, ], function(v) tags$td(as.character(v)))))))
+  output$home_sensitivity <- renderUI({
+    if (!isTRUE(input$home_details)) return(NULL)
+    x <- home_points()
+    if (nrow(x) == 0) return(NULL)
+    p <- params(); h <- home()
+    sens <- tryCatch(v4_ab_sensitivity(p, anchor(), margins = h$margins), error = function(e) NULL)
+    lt <- v4_late_scenario_counts(x, ab_l = p$ab_l, margins = h$margins)
+    ab_tab <- if (!is.null(sens)) {
+      t <- sens$table
+      data.frame(`Tumor α/β (Gy)` = sprintf("%g%s", t$ab, ifelse(t$ab == sens$base, " (in use)", "")),
+                 `Doses listed` = t$n_pairs, Fractions = sprintf("%d–%d", t$m_min, t$m_max), `Highest Gy per fraction` = sprintf("%.2f", t$d_max),
+                 `Both models / DI only / DD only` = sprintf("%d / %d / %d", t$n_both, t$n_di_only, t$n_dd_only),
+                 `No longer listed` = ifelse(t$n_lost == 0, "none", sprintf("%d: %s", t$n_lost, t$lost)),
+                 `Newly listed` = ifelse(t$n_added == 0, "none", sprintf("%d: %s", t$n_added, t$added)), check.names = FALSE)
+    }
+    late_tab <- data.frame(Assumption = ifelse(lt$active, paste(lt$scenario, "(in use)"), lt$scenario),
+                           `α/β (Gy)` = sprintf("%g", lt$b), `Time term (Gy EQD2 per day after day 21)` = sprintf("%g", lt$k),
+                           `Late change over the list (Gy EQD2)` = sprintf("%+.2f to %+.2f", lt$delta_min, lt$delta_max),
+                           a = sprintf("%d of %d", lt$n_above_fixed, lt$n), b = sprintf("%d of %d", lt$n_above_allowance, lt$n), check.names = FALSE)
+    names(late_tab)[5:6] <- c(sprintf("Doses more than +%g Gy EQD2 above the standard", lt$fixed_eqd2[1]),
+                              sprintf("Doses above the list's late allowance (+%g Gy of BED) restated at that α/β", h$margins$late))
+    helpText(
+      tags$p(tags$b("How the list depends on the tumor α/β."), sprintf(paste(
+        "The list is rebuilt with each value and everything else unchanged%s. Higher values remove the largest fractions",
+        "and add a few doses near 2 Gy. %d of the doses listed now stay listed at every value shown. The values above",
+        "%g Gy (%s) lie inside published confidence ranges for the tumor α/β; they are sensitivity settings, not",
+        "estimates this calculator endorses."),
+        if (!is.null(sens) && sens$recalibrated) "; the DD model is calibrated again at the same anchor for each value" else
+          "; the DD model's values were entered directly and are not recalibrated",
+        if (is.null(sens)) 0L else length(sens$survive_all), V4_TUMOR_AB_SCENARIOS[1],
+        paste(V4_TUMOR_AB_SCENARIOS[-1], collapse = ", "))),
+      if (!is.null(ab_tab)) div(style = "overflow-x:auto;", static_table(ab_tab)),
+      tags$p(tags$b("How the late comparison depends on the late model."), paste(
+        "The list uses one late α/β and no time term (first row). The other rows restate every listed dose under a low",
+        "late α/β, under a loss of late tolerance in shorter courses, and under both. The two count columns answer different",
+        "questions and should not be compared with each other: the first uses one fixed difference in EQD2, the second",
+        "restates the list's own allowance at each α/β (with a time term this is a hypothetical comparison that no limit",
+        "of the calculator uses). These are stress tests of a prescription-level comparison, not estimates of injury.")),
+      div(style = "overflow-x:auto;", static_table(late_tab)))
   })
 
   # The trials of the Bayesian refit, in a dialog opened from Details (version 4.4.0).
