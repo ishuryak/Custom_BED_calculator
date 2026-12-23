@@ -509,5 +509,9 @@ test_that("the main list states where its tumor evidence comes from, and the ear
   expect_match(MAIN_LIST_SCOPE, "Most tumor evidence here comes from radiotherapy without concurrent chemotherapy", fixed = TRUE)
   expect_match(TUMOR_EVIDENCE_NOTE, "Treatment interruptions and planned acceleration are different comparisons", fixed = TRUE)
   expect_match(EARLY_SCOPE_NOTE, "does not estimate the effect of an individual drug regimen", fixed = TRUE)
+  # the caution above the main list uses the same sentence, and no longer says shortening "may gain less"
+  src <- paste(readLines(file.path(app_abs, "app.R"), encoding = "UTF-8"), collapse = "\n")
+  expect_match(src, 'TUMOR_EVIDENCE_NOTE, "HPV status, tumor volume', fixed = TRUE)
+  expect_false(grepl("shortening treatment may gain less", src, fixed = TRUE))
   expect_identical(APP_VERSION, "4.8.0"); expect_identical(UNCERTAINTY_VERSION, "3.3"); expect_identical(OAR_VERSION, "3.3")
 })

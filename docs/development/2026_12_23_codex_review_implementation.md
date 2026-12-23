@@ -95,10 +95,27 @@ Not implemented, with the reason:
 - An export of the two sensitivity tables. They are recomputed from the scenario already exported.
 - Hierarchical or chemotherapy-modified tumor fits (T1, T5) and the local outcome studies (X3, X4). These
   are research projects, not release work.
-- The user guide DOCX was not rebuilt. Its late-coverage sentence is the 4.7.0 wording until the next
-  rebuild.
 
-## 5. Measurements
+## 5. Browser walkthrough and user guide (same day, second commit)
+
+Igor Shuryak asked for the browser walkthrough and a rebuilt user guide after the first commit.
+
+- The walkthrough gave 72 of 73 on its first run. The failed check ("BED change plot below the table")
+  was a timing fault of the script, not of the app: a timed probe showed the table at about 12 s after
+  page load and the plot image about 4 s later. The script now waits for the image.
+- Eight checks were added for this version, and three screenshots. A first version of one new check
+  counted an expected prompt on the Organs at risk page as an error, and was narrowed to real errors.
+- The library screenshot call captures from the top of the page, while the app scrolls inside a
+  container. Screenshots of content far down a page therefore scroll that container and capture the
+  visible window directly (`shot_el()` in the walkthrough script).
+- Reading the first screenshot showed that the caution above the main list still said that with
+  concurrent chemotherapy "shortening treatment may gain less", which the review (T2) asked to replace.
+  It now uses the same sentence as the scope note.
+- The user guide describes 4.8.0: its title (which still said 4.6.1), the calendar rule on every page,
+  the early-limit states, the two tables under Details, the Uncertainty search and file, the late
+  scenarios, the late-coverage sentence and the DVH source plan.
+
+## 6. Measurements
 
 - Exact search on 4,080 grid rows and 4,000 draws: about 15 to 17 s on the development machine.
 - Assumed late α/β range on the Uncertainty page: 4,000 seeded draws from 1.45 to 6.01 Gy, 110 below

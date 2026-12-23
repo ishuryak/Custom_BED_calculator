@@ -66,6 +66,16 @@ main <- function(args) {
     invisible(FALSE)
   }
   shot <- function(name) b$screenshot(file.path(out, paste0(name, ".png")), selector = "body", show = FALSE)
+  # A screenshot with one element at the top of the window. The page scrolls inside a container, and
+  # b$screenshot() captures from the top of the page, so the container is scrolled and the visible
+  # window is captured directly.
+  shot_el <- function(name, selector) {
+    for (k in 1:2) { invisible(js(sprintf(paste0(
+      "(() => { const e = document.querySelector('%s'); if (!e) return 0; let p = e.parentElement; ",
+      "while (p && !(p.scrollHeight > p.clientHeight + 5 && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement; ",
+      "if (!p) p = document.scrollingElement; p.scrollTop += e.getBoundingClientRect().top - 110; return 1; })()"), selector))); Sys.sleep(1.2) }
+    writeBin(jsonlite::base64_dec(b$Page$captureScreenshot(format = "png")$data), file.path(out, paste0(name, ".png")))
+  }
   visible_errors <- function() js(paste0(
     "Array.from(document.querySelectorAll('.shiny-output-error')).filter(e => e.offsetParent !== null)",
     ".map(e => e.textContent.trim()).filter(t => t.length > 0).join(' | ')"))
@@ -85,6 +95,9 @@ main <- function(args) {
   check("support and caution shown without Details", isTRUE(js("$('#home_table').text().includes('Refit support') && $('#home_table').text().includes('Caution')")))
   check("extrapolation visible without Details", isTRUE(js("$('#home_table').text().includes('outside trial data')")))
   check("model column and Notes hidden without Details", isTRUE(js("!$('#home_table').text().includes('Tumor condition holds in') && !$('#home_table').text().includes('Notes')")))
+  # The plot is drawn after the table, in a second render cycle. Wait for its image (up to 30 s), as the
+  # phone section waits for the table: a fixed sleep failed here on 2026-12-23 while the plot was correct.
+  for (i in 1:60) { if (isTRUE(js("$('#home_plot img').length === 1"))) break; Sys.sleep(0.5) }
   check("BED change plot below the table", isTRUE(js("$('#home_plot img').length === 1 && $('#home_plot').offset().top > $('#home_table').offset().top")))
   shot("01a_main_no_details")
   js("$('#home_details').prop('checked', true).trigger('change')"); idle(2)
@@ -92,6 +105,15 @@ main <- function(args) {
   check("HYPNO arm marked", isTRUE(js("$('#home_table').text().includes('HYPNO test arm (55 Gy in 20) inside')")))
   check("extrapolation note on the main page", isTRUE(js("$('#home_table').text().includes('outside trial data')")))
   check("Details adds the model column and Notes", isTRUE(js("$('#home_table').text().includes('Tumor condition holds in') && $('#home_table').text().includes('Notes')")))
+  # 4.8.0: the two sensitivity tables under Details (tumor alpha/beta, late scenarios) show their rows.
+  sens_txt <- js("document.getElementById('home_sensitivity').innerText") %||% ""
+  check("4.8.0: tumor α/β table lists the doses lost at 15 Gy", grepl("13 × 3.65, 14 × 3.45, 15 × 3.30, 16 × 3.15, 17 × 3.00", sens_txt, fixed = TRUE),
+        paste("tables:", js("$('#home_sensitivity table').length"), "rows:", js("$('#home_sensitivity table tbody tr').length")))
+  check("4.8.0: late scenario counts over the list", grepl("10 of 69", sens_txt, fixed = TRUE) && grepl("38 of 69", sens_txt, fixed = TRUE) && grepl("45 of 69", sens_txt, fixed = TRUE))
+  check("4.8.0: sensitivity tables are visible", isTRUE(js("(() => { const t = document.querySelector('#home_sensitivity table'); return !!t && t.offsetParent !== null && t.getBoundingClientRect().height > 40; })()")))
+  shot_el("01d_main_sensitivity_tables", "#home_sensitivity table")
+  invisible(js("window.scrollTo(0, 0); 1"))
+  check("4.8.0: caution states where the tumor evidence comes from", isTRUE(js("$('.v4-caution').text().includes('Most tumor evidence here comes from radiotherapy without concurrent chemotherapy')")))
   js("$('#home_details').prop('checked', false).trigger('change')"); idle(2)
   check("caution above the table", isTRUE(js("$('.v4-caution').offset().top < $('#home_table').offset().top")))
   # Version 4.6: the early-toxicity switch (Fowler 2003 default, trial-count fit as research option).
@@ -177,6 +199,27 @@ main <- function(args) {
   js("$('#go_report').click()"); idle(2)
   js("$('#check_more .accordion-button').each((i, b) => { if (b.classList.contains('collapsed')) b.click(); })"); idle(3)
   check("All BED values and Compare sections render", isTRUE(js("$('#results table').length === 1 && $('#compare_table table').length === 1")))
+  # 4.8.0: the late comparison under four assumptions (20 x 2.75 Gy against 35 x 2 Gy is still loaded).
+  ls_txt <- js("$('#late_scenarios').text()") %||% ""
+  check("4.8.0: late scenario table on Check a regimen", all(vapply(c("-6.75", "-0.53", "-0.66", "+5.56"), grepl, TRUE, ls_txt, fixed = TRUE)), substr(ls_txt, 1, 120))
+  shot_el("12_check_late_scenarios", "#late_scenarios table")
+  # 4.8.0: a DVH needs its source plan; nothing is assumed.
+  js("$('#go_oar').click()"); idle(2)
+  invisible(js("$('input[name=\"oar-mode\"][value=dvh]').prop('checked', true).trigger('change'); 1")); idle(2)
+  check("4.8.0: DVH mode asks for the source plan's dose and fractions, with no default",
+        isTRUE(js("$('#oar-dvh_total').is(':visible') && $('#oar-dvh_fx').is(':visible') && $('#oar-dvh_total').val() === '' && $('#oar-dvh_fx').val() === '' && $('input[name=\"oar-dvh_intent\"]:checked').length === 0 && !$('#oar-dvh_single').prop('checked')")))
+  # Before a file and a source plan are given, the page shows prompts (validation messages); those are not errors.
+  dvh_err <- js(paste0("Array.from(document.querySelectorAll('.shiny-output-error:not(.shiny-output-error-validation)'))",
+                       ".filter(e => e.offsetParent !== null).map(e => e.textContent.trim()).filter(t => t.length > 0).join(' | ')")) %||% ""
+  check("4.8.0: DVH mode has no output errors", !nzchar(dvh_err), substr(dvh_err, 1, 120))
+  invisible(js("document.getElementById('oar-dvh_total').scrollIntoView({block: 'center'}); 1")); Sys.sleep(0.8)
+  shot("13_oar_dvh_source_plan")
+  invisible(js("$('input[name=\"oar-mode\"][value=percent]').prop('checked', true).trigger('change'); 1")); idle(2)
+  # 4.8.0: the Uncertainty page shows the tumor threshold as a control difference.
+  js("$('#go_unc').click()"); idle(4)
+  check("4.8.0: Uncertainty page shows the control illustration and no output errors",
+        isTRUE(js("$('#unc-tcp table').length === 1 || $('.tab-pane.active').text().includes('Tumor control, conditional on a stated control rate')")) && !nzchar(visible_errors() %||% ""),
+        substr(visible_errors() %||% "", 1, 120))
   js("$('#go_settings').click()"); idle(2)
   js("$('a[data-value=\"Model and sources\"]').click()"); idle(2)
   check("Model and sources tab shows the version", isTRUE(js(sprintf("$('#about').text().includes('Version %s')", app_version))),
