@@ -10,7 +10,7 @@ This is the research option, **Trial-count fit**. The default early-toxicity mod
 - One pooled adjustment accounts for greater or added planned chemotherapy exposure in an arm compared with its control. It is a coarse indicator that combines different drugs and dose changes.
 - An arm-level random effect allows more spread between arms than the binomial distribution alone, which did not fit the data.
 
-**What was estimated.** The model estimates the mucosal α/β, a fitted time-loss rate r (BED lost per day of treatment after onset), the slope and the chemotherapy adjustment. Some quantities were fixed instead:
+**What was estimated.** Of the four radiation-exposure inputs, the fit estimates the mucosal α/β and the time-loss rate r (BED lost per day of treatment after onset). The onset day and the repair half-time are fixed assumptions. The outcome fit also included a dose-response slope, a chemotherapy adjustment and variation across trials and arms. The calculator compares radiation exposures and does not predict the effect of a drug regimen. With fixed toxicity values the calculator uses the posterior medians, and under Uncertainty it uses the joint posterior draws. The fixed quantities:
 - **Onset:** fixed at day 7 for this scenario. Any onset earlier than the shortest arm cancels from the within-trial comparisons, so the data cannot place it there. A later onset (21 days) was fitted as a sensitivity analysis and changed little.
 - **Repair half-time:** fixed at 3.2 hours. It is an assumption, not an estimate of this fit and not a confidence interval; the onset day is fixed in the same way, and only α/β and the time-loss rate are estimated. Fits at 2 hours, 4 hours and complete repair gave nearly the same results.
 

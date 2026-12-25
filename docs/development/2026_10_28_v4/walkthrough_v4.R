@@ -110,6 +110,12 @@ main <- function(args) {
   check("4.8.0: tumor α/β table lists the doses lost at 15 Gy", grepl("13 × 3.65, 14 × 3.45, 15 × 3.30, 16 × 3.15, 17 × 3.00", sens_txt, fixed = TRUE),
         paste("tables:", js("$('#home_sensitivity table').length"), "rows:", js("$('#home_sensitivity table tbody tr').length")))
   check("4.8.0: late scenario counts over the list", grepl("10 of 69", sens_txt, fixed = TRUE) && grepl("38 of 69", sens_txt, fixed = TRUE) && grepl("45 of 69", sens_txt, fixed = TRUE))
+  # 4.8.1: the sensitivity text states computed counts, what changes, and the state of the DD model.
+  check("4.8.1: sensitivity text gives the computed count and says only the tumor α/β changes",
+        grepl("63 of the 69 doses listed now stay listed at every value", sens_txt, fixed = TRUE) &&
+          grepl("Only the tumor α/β changes", sens_txt, fixed = TRUE) && !grepl("Higher values remove the largest fractions", sens_txt, fixed = TRUE),
+        substr(sens_txt, 1, 160))
+  check("4.8.1: the tumor α/β table has a DD model column", isTRUE(js("$('#home_sensitivity table').first().find('th').text().includes('DD')")))
   check("4.8.0: sensitivity tables are visible", isTRUE(js("(() => { const t = document.querySelector('#home_sensitivity table'); return !!t && t.offsetParent !== null && t.getBoundingClientRect().height > 40; })()")))
   shot_el("01d_main_sensitivity_tables", "#home_sensitivity table")
   invisible(js("window.scrollTo(0, 0); 1"))
@@ -193,6 +199,8 @@ main <- function(args) {
   js("$('#go_search').click()"); idle(2)
   js("$('#search_more .accordion-button').each((i, b) => { if (b.classList.contains('collapsed')) b.click(); })"); idle(4)
   ag <- js("[$('#agree_context').text().length, $('#agree_msg').text().length, $('#agree_table table').length, $('#search_more .accordion-collapse.show').length].join(',')")
+  check("4.8.1: the both-model screen names the calendar of its comparison and of its candidates",
+        isTRUE(js("$('#agree_context').text().includes('fractions/week')")), substr(js("$('#agree_context').text()") %||% "", 1, 160))
   check("both-model screen section renders", isTRUE(js("$('#agree_context').text().length > 0 && ($('#agree_msg').text().length > 0 || $('#agree_table table').length === 1)")), ag %||% "")
   check("sensitivity section renders", isTRUE(js("$('#sens_table table').length === 1")))
   check("search sections have no output errors", !nzchar(visible_errors() %||% ""), substr(visible_errors() %||% "", 1, 120))
@@ -213,6 +221,8 @@ main <- function(args) {
                        ".filter(e => e.offsetParent !== null).map(e => e.textContent.trim()).filter(t => t.length > 0).join(' | ')")) %||% ""
   check("4.8.0: DVH mode has no output errors", !nzchar(dvh_err), substr(dvh_err, 1, 120))
   invisible(js("document.getElementById('oar-dvh_total').scrollIntoView({block: 'center'}); 1")); Sys.sleep(0.8)
+  check("4.8.1: without an upload there is no confirmation button and no DVH status",
+        isTRUE(js("$('#oar-dvh_confirm').length === 0 || !$('#oar-dvh_confirm').is(':visible')")))
   shot("13_oar_dvh_source_plan")
   invisible(js("$('input[name=\"oar-mode\"][value=percent]').prop('checked', true).trigger('change'); 1")); idle(2)
   # 4.8.0: the Uncertainty page shows the tumor threshold as a control difference.

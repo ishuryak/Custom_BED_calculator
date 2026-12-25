@@ -1,6 +1,7 @@
 # Version 4.8.0: the external review of 2026-12-23
 
-**Status:** implemented on local branch `codex_review_2026_12_23` (from `81496d8`). Not pushed, not deployed.
+**Status:** implemented on local branch `codex_review_2026_12_23` (from `81496d8`). Not pushed and not deployed when this record was written on 2026-12-23. Pushed afterwards (`4961275`, then `b2c4cfe`), never deployed.
+**Correction of 2026-12-25:** the implementation audit of 2026-12-24 found 15 defects in this version. They are repaired in 4.8.1 (`2026_12_25_v481_audit_repairs.md`), and three statements below are corrected in the 4.8.1 block of `docs/FIXES.md`: the Fenwick label on 4.7.0, the joint shares as displayed against their counts, and the scope of T1.
 **Changes published numbers:** no for the main list and every BED value (69 doses by default, 9 with the
 trial-count early model). Yes for some Uncertainty page results and files, as listed in section 3.
 
