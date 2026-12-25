@@ -216,6 +216,8 @@ cumulative_to_differential <- function(dose, volume) {
 # maximum as the interval [max_lo, max_hi] of the highest occupied bin: the
 # histogram does not locate the maximum inside that bin.
 dvh_means <- function(diff_dvh, n, ab) {
+  if (!nrow(diff_dvh) || !is.finite(sum(diff_dvh$volume)) || sum(diff_dvh$volume) <= 0)
+    stop("A differential DVH needs a positive total volume.", call. = FALSE)   # audit 7.4: w was NaN
   w <- diff_dvh$volume / sum(diff_dvh$volume)
   top <- which.max(diff_dvh$hi)
   bed <- function(x) x + x^2 / (n * ab)          # voxel BED of a course dose x in n equal fractions; zero at zero dose
@@ -239,11 +241,24 @@ dvh_means <- function(diff_dvh, n, ab) {
 # do not give sigma2: if they are true bounds, 0 <= sigma2 <= (max - mu)(mu - min), and
 # organ_variance_bound() returns that upper end. Research helpers; no status uses them.
 organ_mean_bed <- function(mu, sigma2, n, ab) {
-  stopifnot(all(mu >= 0), all(sigma2 >= -1e-12), n >= 1, ab > 0)
+  # Audit of 2026-12-24, item 7.4: n = 20.5, an infinite variance and vectors of unequal length passed.
+  fin <- function(x) is.numeric(x) && length(x) >= 1 && all(is.finite(x))
+  if (!fin(mu) || !fin(sigma2) || !fin(n) || !fin(ab))
+    stop("Organ moments, fractions and alpha/beta must be finite numbers.", call. = FALSE)
+  if (length(n) != 1 || n < 1 || n != round(n)) stop("The number of fractions must be one whole number, 1 or more.", call. = FALSE)
+  len <- c(length(mu), length(sigma2), length(ab))
+  if (any(len != 1 & len != max(len))) stop("Organ moment vectors must have one length (or length 1).", call. = FALSE)
+  if (any(mu < 0) || any(sigma2 < -1e-12) || any(ab <= 0))
+    stop("The mean dose and its variance cannot be negative, and alpha/beta must be positive.", call. = FALSE)
   bed <- mu + (mu^2 + sigma2) / (n * ab)
   list(bed = bed, eqd2 = bed / (1 + 2 / ab))
 }
 organ_variance_bound <- function(min_dose, mean_dose, max_dose) {
+  x <- list(min_dose, mean_dose, max_dose); len <- lengths(x)
+  if (!all(vapply(x, function(v) is.numeric(v) && length(v) >= 1 && all(is.finite(v)), logical(1))))
+    stop("The dose summary must be finite numbers.", call. = FALSE)
+  if (any(len != 1 & len != max(len))) stop("Dose summary vectors must have one length (or length 1).", call. = FALSE)
+  if (any(min_dose < 0)) stop("A physical dose cannot be negative.", call. = FALSE)
   if (any(!(min_dose <= mean_dose + 1e-9 & mean_dose <= max_dose + 1e-9)))
     stop("Inconsistent dose summary: the mean must lie between the minimum and the maximum.", call. = FALSE)
   pmax(0, (max_dose - mean_dose) * (mean_dose - min_dose))

@@ -838,6 +838,22 @@ test_that("6.3: the main ZIP holds both sensitivity tables at full precision, an
   expect_null(main_compute(refit_p, default_anchor(), NULL, sup$d_max)$sensitivity)     # the earlier rule set is unchanged
 }))
 
+# --- 7.4: the offline organ moment helpers refuse inputs that have no meaning ---------------------------
+test_that("7.4: moment helpers refuse fractional n, nonfinite moments, a negative minimum, unequal lengths, no volume", in_app({
+  expect_equal(organ_mean_bed(25, 0, 25, 3)$bed, 25 + 625 / 75)                # the retained anchor: 33.3333
+  expect_equal(organ_mean_bed(25, 625, 25, 3)$bed, 25 + 1250 / 75)             # 0 and 50 Gy in equal volumes: 41.6667
+  expect_error(organ_mean_bed(25, 0, 20.5, 3), "whole number")
+  expect_error(organ_mean_bed(25, Inf, 25, 3), "finite")
+  expect_error(organ_mean_bed(c(20, 25), c(0, 1, 2), 25, 3), "one length")
+  expect_error(organ_mean_bed(25, 0, c(20, 25), 3), "whole number")
+  expect_equal(organ_variance_bound(0, 25, 50), 625)
+  expect_error(organ_variance_bound(-40, 25, 50), "negative")
+  expect_error(organ_variance_bound(0, NaN, 50), "finite")
+  expect_error(organ_variance_bound(c(0, 1), 25, c(50, 51, 52)), "one length")
+  empty <- data.frame(dose = 5, volume = 0, lo = 0, hi = 10)
+  expect_error(dvh_means(empty, 25, 3), "positive total volume")
+}))
+
 test_that("versions: app 4.8.1, organ and uncertainty rules 3.4; a 3.3 uncertainty file is refused with the reason", in_app({
   expect_identical(c(APP_VERSION, OAR_VERSION, UNCERTAINTY_VERSION), c("4.8.1", "3.4", "3.4"))
   expect_identical(c(EQUATION_VERSION, SELECTION_VERSION, MAIN_ANALYSIS_VERSION), c("3.0", "2.6", "1.0"))   # unchanged on purpose
