@@ -264,3 +264,75 @@ def test_acute_deletion_table(tmp_path):
     import influence_acute as ia
     ia.main(APP, str(tmp_path))
     pd.testing.assert_frame_equal(d.reset_index(), pd.read_csv(tmp_path / "influence_acute.csv"), rtol=1e-9, atol=1e-9)
+
+
+# ---- added 2026-12-25 (second revision): late assumptions at the decision, overall times of single trials
+
+def test_late_limit_dose_has_the_late_effect_of_the_reference():
+    for m, T in ((15, 19), (20, 26), (25, 33), (30, 40)):
+        assert fz.late_limit_dose(m, T) == pytest.approx(fz.late_isoeffective_dose(m), abs=1e-9)
+        for _, b, k in fz.LATE_SCENARIOS:
+            D = fz.late_limit_dose(m, T, b, k)
+            assert fz.late_eqd2(D, m, T, b, k) == pytest.approx(fz.late_eqd2(70.0, 35, 47, b, k), abs=1e-8)
+    assert fz.late_limit_dose(25, 33, 0.85) < fz.late_limit_dose(25, 33, 2.0) < fz.late_limit_dose(25, 33)
+    assert fz.late_limit_dose(25, 33, 3.0, 0.29) < fz.late_limit_dose(25, 33)
+
+
+def test_window_late_table_and_fresh_run(tmp_path):
+    w, l = pd.read_csv(os.path.join(OUT, "window.csv")).set_index("n"), pd.read_csv(os.path.join(OUT, "window_late.csv")).set_index("n")
+    assert list(l.index) == list(w.index) and len(l) == 21
+    np.testing.assert_allclose(l.W61, w.overlap_width61, atol=1e-12)
+    for n, ab2, low, tim in ((30, 0.301, -0.479, -0.589), (25, 0.246, -1.284, -1.348), (20, -0.331, -2.555, -2.403)):
+        assert (l.loc[n, "W_ab2"], l.loc[n, "W_low_ab"], l.loc[n, "W_time"]) == pytest.approx((ab2, low, tim), abs=2e-3)
+    assert (l.W_low_ab[l.index < 35] < 0).all() and (l.W_time[l.index < 35] < 0).all()
+    assert pd.isna(l.loc[30, "grid61"]) and float(l.loc[25, "grid61"]) == 62.5
+    fz.main(DRAWS, str(tmp_path))
+    pd.testing.assert_frame_equal(pd.read_csv(os.path.join(OUT, "window_late.csv")), pd.read_csv(tmp_path / "window_late.csv"), rtol=1e-9, atol=1e-9)
+
+
+def test_window_row_refuses_another_reference(draws):
+    with pytest.raises(ValueError):
+        fz.window_row(25, (66.0, 33, 6), *draws)
+
+
+def test_time_replacement_changes_only_the_named_trial():
+    import csv
+    import time_convention as tc
+    rows = list(csv.DictReader(open(os.path.join(APP, "data", "refit_trials_2026_10_25c_main.csv"), encoding="utf8")))
+    fams = tc.changed_families(rows)
+    assert len(fams) == 18 and "Hliniak" not in fams
+    total = 0
+    for f in fams:
+        new, idx = tc.modify(rows, f)
+        assert idx and {rows[i]["first_author"] for i in idx} == {f}
+        for i, (a, b) in enumerate(zip(rows, new)):
+            if i in idx:
+                assert float(b["total_time_days"]) == float(a["T_nominal_days"]) != float(a["total_time_days"])
+            else:
+                assert {k: v for k, v in a.items() if k != "total_time_days"} == {k: v for k, v in b.items() if k != "total_time_days"}
+                assert float(a["total_time_days"]) == float(b["total_time_days"])
+        total += len(idx)
+    assert total == 38 and len(tc.modify(rows, "all_times")[1]) == 38 and tc.modify(rows, "control")[1] == []
+
+
+def test_time_convention_table():
+    t = pd.read_csv(os.path.join(OUT, "time_convention_likelihood.csv")).set_index("case")
+    inf = pd.read_csv(os.path.join(OUT, "influence_tumor_likelihood.csv")).set_index("omitted")
+    assert len(t) == 26 and t.index[0] == "control" and (t.kind == "family").sum() == 18
+    for c in ("loglik", "d55_20", "d60_25", "d65_30", "U61_18"):
+        assert t.loc["control", c] == pytest.approx(inf.loc["full", c], abs=1e-6)
+    fam = t[t.kind == "family"]
+    assert list(fam.index[(fam.d60_25 > 0) != (t.loc["control", "d60_25"] > 0)]) == ["RTOG8313"]
+    assert (fam.d55_20 < 0).all() and t.loc["all_times", "d55_20"] == pytest.approx(0.118, abs=2e-3)
+    assert t.loc["RTOG8313", "d60_25"] == pytest.approx(-0.117, abs=2e-3) and t.loc["EORTC22851", "d60_25"] == pytest.approx(2.176, abs=2e-3)
+    assert (t.starts_at_optimum >= 3).all() and (t.pgrad < 1e-3).all()
+
+
+def test_unknown_filter_names_are_refused(tmp_path, monkeypatch):
+    import influence_tumor as it, time_convention as tc
+    monkeypatch.setenv("TIME_CASES", "RTOG8313,no_such_trial")
+    with pytest.raises(ValueError, match="no_such_trial"):
+        tc.main(APP, str(tmp_path))
+    monkeypatch.setenv("INFLUENCE_FAMILIES", "RTOG_8313")
+    with pytest.raises(ValueError, match="RTOG_8313"):
+        it.main(APP, str(tmp_path))

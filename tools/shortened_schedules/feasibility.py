@@ -10,6 +10,9 @@ Usage: python3 feasibility.py DRAWS_DIR OUT_DIR
                     late-equivalent dose, both edges of the acute zone, and every endpoint
                     scored at the operative upper dose U = min(late-equivalent, acute edge)
     hypno.csv       HYPNO test arm against its own control arm, three endpoints
+    window_late.csv the dose ranges of window.csv recomputed under three other late assumptions
+                    (late alpha/beta 2 Gy, 0.85 Gy, and 3 Gy with the time term), each with its own
+                    upper dose limit and the paired share at that limit
 
 Shares of posterior samples: "di" and "dd" are marginal, "both" counts the same paired row
 passing under both tumor models (4 dose-dependent rows per fixed-onset sample). A share at a
@@ -136,6 +139,44 @@ def late_isoeffective_dose(m, ref_D=REF["D"], ref_n=REF["n"], b=LATE_AB):
     return m * d
 
 
+def late_limit_dose(m, T, b=LATE_AB, k=0.0):
+    """Total dose in m fractions over T days whose late score, late_eqd2(D, m, T, b, k), equals that of
+    the reference (70 Gy / 35 fractions / 47 days). With k = 0 it is late_isoeffective_dose(m, b=b)."""
+    L = late_eqd2(REF["D"], REF["n"], 47, b, k) + k * max(0.0, T - LATE_ONSET)   # EQD2 the candidate may deliver
+    return float(2 * (b + 2) * L / (b + np.sqrt(b * b + 4 * (b + 2) * L / m)))
+
+
+# name, late alpha/beta (Gy), time coefficient (Gy EQD2 per day): one assumption changes at a time
+LATE_SCENARIOS = (("ab2", LATE_AB_RANGE[0], 0.0), ("low_ab", LATE_LOW_AB, 0.0), ("time", LATE_AB, LATE_K))
+
+
+def both_share(D, m, T, did, dd):
+    """Share of paired samples in which (D, m, T) preserves the tumor effect of the reference under both models."""
+    pd_ = paired_di(did, dd)
+    ok = (np.asarray(eff_di(pd_, D, m, T) - eff_di(pd_, REF["D"], REF["n"], 47)) >= -EPS) & \
+        (np.asarray(eff_dd(dd, D, m, T) - eff_dd(dd, REF["D"], REF["n"], 47)) >= -EPS)
+    return float(ok.mean())
+
+
+def late_sensitivity_row(w, did, dd, step=0.05):
+    """The decision of one window row under other late assumptions. H is the higher of the two median
+    tumor-equivalent doses, U the upper dose limit, W = U - H (negative: a shortfall). Each scenario gets
+    its own late-equivalent dose, its own U with the 61 Gy acute edge, and the paired share AT THAT U.
+    grid61: total doses on a grid of `step` Gy per fraction inside the primary range [H, U61]."""
+    m, T = int(w["n"]), int(w["T"])
+    H = max(w["D_tumor_di"], w["D_tumor_dd"])
+    out = dict(n=m, T=T, H=H, U61=w["U61"], W61=w["U61"] - H, both_U61=w["p_pass_both_U61"], U59=w["U59"], W59=w["U59"] - H,
+               both_U59=w["p_pass_both_U59"])
+    for name, b, k in LATE_SCENARIOS:
+        Dl = late_limit_dose(m, T, b, k)
+        U = min(Dl, w["D_acute61"])
+        out.update({f"D_late_{name}": Dl, f"U_{name}": U, f"W_{name}": U - H, f"limit_{name}": "late" if Dl <= w["D_acute61"] else "acute",
+                    f"both_U_{name}": both_share(U, m, T, did, dd)})
+    lo, hi = int(np.ceil(H / (m * step) - 1e-9)), int(np.floor(w["U61"] / (m * step) + 1e-9))
+    out["grid61"] = " ".join(f"{m * step * j:g}" for j in range(lo, hi + 1))
+    return out
+
+
 def tumor_isoeffective_dose(f, p, m, T, ref, lo=20.0, hi=120.0, step=0.25):
     """Per posterior sample, the smallest total dose in m fractions over T days whose effective
     BED reaches that of the reference schedule ref = (D, n, T). In the dose-dependent model a
@@ -184,6 +225,9 @@ def load(draws_dir):
 
 def window_row(m, ref, did, dd, ef):
     """One number of fractions at 5 per week: limits, tumor-equivalent doses, and scores at the caps."""
+    if tuple(ref) != (REF["D"], REF["n"], REF["fpw"]):
+        # the late-equivalent dose and the tumor target below are those of the standard reference
+        raise ValueError("window_row is defined for the reference 70 Gy / 35 fractions at 5 per week only")
     zone = FOWLER["zone"]
     D = float(late_isoeffective_dose(m))
     r = score(D, m, 5, ref, did, dd, ef)          # legacy columns: scored at the late-equivalent dose D
@@ -247,6 +291,7 @@ def main(draws_dir, out_dir):
     pd.DataFrame(rows).to_csv(os.path.join(out_dir, "schedules.csv"), index=False)
     pd.DataFrame(probes).to_csv(os.path.join(out_dir, "probes.csv"), index=False)
     pd.DataFrame(win).to_csv(os.path.join(out_dir, "window.csv"), index=False)
+    pd.DataFrame([late_sensitivity_row(w, did, dd) for w in win]).to_csv(os.path.join(out_dir, "window_late.csv"), index=False)
     pd.DataFrame([dict(name="HYPNO: 55 Gy / 20 fx against 66 Gy / 33 fx at 6 per week", **h)]).to_csv(
         os.path.join(out_dir, "hypno.csv"), index=False)
     pd.set_option("display.width", 250, "display.max_columns", 40, "display.precision", 2)

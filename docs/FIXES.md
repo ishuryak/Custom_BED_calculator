@@ -672,3 +672,16 @@ All tests are in `tests/testthat/test_v48_codex_review.R`. Each defect was first
 | Dependence on single trials was not measured | removal of any one of six trials reverses the sign for 60 Gy in 25 fractions | `::test_tumor_deletion_table`, `::test_acute_deletion_table` | `python3 tools/shortened_schedules/influence_tumor.py . OUT` reproduces `influence_tumor_likelihood.csv` |
 
 Stored outputs equal a fresh run: `::test_stored_outputs_equal_a_fresh_run`. Reasoning and what was not done: `docs/development/2026_12_25_shortened_schedules_analysis.md`, section "Revision after the external audit of 2026-12-25".
+
+### 2026-12-25: research analysis of shortened schedules, second revision (local branch `shortened_schedules_2026_12_25`, not deployed)
+
+**What moves:** nothing in the calculator and no value already recorded. Two result files were added (`window_late.csv`, `time_convention_likelihood.csv`).
+
+| What was wrong | Proof it was real | Test (red before the change) | Verification |
+|---|---|---|---|
+| The dose ranges at 30 and 25 fractions were computed under one late assumption | under a late α/β of 0.85 Gy the range is −0.48 Gy at 30 and −1.28 Gy at 25 fractions | `tests/python/test_shortened_schedules.py::test_late_limit_dose_has_the_late_effect_of_the_reference`, `::test_window_late_table_and_fresh_run` | `python3 tools/shortened_schedules/feasibility.py draws tools/shortened_schedules/output` reproduces the stored file |
+| The effect of the overall times of single trials was not measured | nominal times for RTOG 83-13 alone move 60 Gy in 25 fractions from +0.23 to −0.12 Gy | `::test_time_replacement_changes_only_the_named_trial`, `::test_time_convention_table` | `python3 tools/shortened_schedules/time_convention.py . tools/shortened_schedules/output`, 26 fits |
+| A mistyped trial name in `INFLUENCE_FAMILIES` ran the full-data fit alone and replaced the complete table | `INFLUENCE_FAMILIES=RTOG_8313` wrote a one-row table | `::test_unknown_filter_names_are_refused` | the error names the unknown value |
+| `window_row` accepted any reference although its late dose is defined for 70 Gy in 35 fractions | a call with the HYPNO control arm returned a row | `::test_window_row_refuses_another_reference` | raises `ValueError` |
+
+Verification, 2026-12-25: `python3 -m pytest tests/python/test_shortened_schedules.py -q` (count in the commit message). Reasoning: `docs/development/2026_12_25_shortened_schedules_analysis.md`, section "Second revision".

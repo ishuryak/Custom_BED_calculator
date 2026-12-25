@@ -120,6 +120,9 @@ def main(app, out, n_random=15):
         raise ValueError(f"expected 19 trial families and 45 arms, found {len(families)} and {len(rows)}")
     jobs = [("full", 0)] + [(f, i + 1) for i, f in enumerate(families)]   # seed index is stable per family
     only = [x for x in os.environ.get("INFLUENCE_FAMILIES", "").split(",") if x]
+    unknown = [x for x in only if x not in families]
+    if unknown:
+        raise ValueError(f"unknown trial(s) in INFLUENCE_FAMILIES: {unknown}")
     if only:
         jobs = [j for j in jobs if j[0] in only or j[0] == "full"]
     workers = 1 if os.environ.get("INFLUENCE_PARALLEL") == "0" else max(1, min(8, (os.cpu_count() or 2) // 2 - 1))
@@ -134,7 +137,8 @@ def main(app, out, n_random=15):
             print(f"[{done}/{len(jobs)}] {fut[k]}{' (checkpoint reused)' if reused else ''}: d60_25 {row['d60_25']:+.3f}, "
                   f"{row['starts_at_optimum']} of {row['starts']} starts at the optimum, on limit: {row['on_limit']}", flush=True)
     ordered = [res[f] for f, _ in jobs]
-    path = os.path.join(out, "influence_tumor_likelihood.csv")
+    # a subset (smoke test) never replaces the complete table
+    path = os.path.join(out, "influence_tumor_subset.csv" if only else "influence_tumor_likelihood.csv")
     with open(path, "w", encoding="utf8", newline="") as h:
         w = csv.DictWriter(h, fieldnames=list(ordered[0]))
         w.writeheader()

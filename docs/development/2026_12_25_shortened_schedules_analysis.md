@@ -63,3 +63,16 @@ Dismissed or deferred: the unit label "Gy·day" for the dose-dependent onset con
 Tests: `tests/python/test_shortened_schedules.py`, 22 tests. Each new test was observed to fail when the line it protects was changed (anchor check, duplicate check, odds ratio at the limit, paired count, Wald standard error, HYPNO control arm, tolerance sign, clamp of the common range, sign of the chemotherapy term). Two changes stayed green because a second check catches the same damage: removing the equality check on g is still caught by the anchor check, and removing the finite check is still caught by the positivity check.
 
 Verification, 2026-12-25, branch `shortened_schedules_2026_12_25`: `python3 -m pytest tests/python/test_shortened_schedules.py -q` gives 22 passed (8 passed before this revision, at `fc43058`). `influence_tumor.py` with 15 random starts: 26 s on 8 workers.
+
+## Second revision, 2026-12-25: late assumptions at the decision and overall times of single trials
+
+Decision by Igor Shuryak on 2026-12-25: implement the review of the revised manuscript. For this folder that meant two additions and one guard, with no change to any stored value.
+
+- **`window_late.csv` (in `feasibility.py`).** The dose limits were computed under one late assumption. The common range is now also computed under a late α/β of 2 Gy, of 0.85 Gy, and of 3 Gy with a time factor, one at a time. At 30 fractions the range is +0.78 Gy (primary), +0.30, −0.48 and −0.59 Gy. At 25 fractions it is +1.20, +0.25, −1.28 and −1.35 Gy. Combined assumptions were not computed, because the two harsher ones are stress tests.
+- **`time_convention.py`.** 26 likelihood fits of the fixed-onset model (17 starting points each, 33 s on 8 workers), each checkpointed and reused only when data, code, starting points and seed match. Replacing the overall times of one trial by its nominal times reverses the sign for 60 Gy in 25 fractions only for RTOG 83-13 (+0.23 to −0.12 Gy), whose times are derived from its scheme. Replacing all delivered times gives +3.60 Gy. These are point estimates without priors, and the dose-dependent model was not refitted.
+- **Filters.** `INFLUENCE_FAMILIES` and `TIME_CASES` refuse unknown names, and a subset is written to its own file and never over the complete table. Before, a mistyped trial name ran the full-data fit alone and replaced the table.
+- `window_row` refuses a reference other than 70 Gy in 35 fractions at 5 per week, because the late-equivalent dose inside it is defined for that reference.
+
+Not done: Bayesian refits with changed overall times for single trials, and the guard on the sum of squared fraction sizes in `fit/fit_refit.py` (fit code of the calculator, left for a calculator release).
+
+Tests: `tests/python/test_shortened_schedules.py`, 28 tests (6 added). The same tests ran red against the previous revision of this folder (missing functions and files), and the copies of the scripts are byte-identical to those of the manuscript repository.
