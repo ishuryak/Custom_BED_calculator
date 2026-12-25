@@ -248,10 +248,22 @@ organ_variance_bound <- function(min_dose, mean_dose, max_dose) {
 # the fractionation. Anything else is a projection (doses multiplied by the ratio of prescriptions and
 # evaluated at the new number of fractions), which must be chosen explicitly. Returns list(ok, mode
 # "source" | "projection", scale, text) or list(ok = FALSE, text = what is missing).
+DVH_SOURCE_TOTAL_GY <- c(1, 200)
+DVH_SOURCE_FRACTIONS <- c(1L, 100L)
 dvh_source_plan <- function(src_total, src_n, single_course, intent, m, d) {
   num <- function(x) is.numeric(x) && length(x) == 1 && is.finite(x) && x > 0
   if (!num(src_total) || !num(src_n) || src_n != round(src_n))
     return(list(ok = FALSE, text = "Enter the prescription total dose and the number of fractions of the plan the DVH comes from. Until then no organ status is given."))
+  # The limits the page advertises are enforced here too (audit of 2026-12-24, item 3.2): 5500 typed as
+  # Gy gave a scale of 0.01 and a false pass. These are input limits of the calculator, not clinical ones.
+  if (src_total < DVH_SOURCE_TOTAL_GY[1] || src_total > DVH_SOURCE_TOTAL_GY[2])
+    return(list(ok = FALSE, text = sprintf(paste(
+      "The source plan's prescription must be between %g and %g Gy, in Gy for the whole course; %g was entered.",
+      "If that is a dose in cGy, divide it by 100 and enter it again. No organ status is given until then."),
+      DVH_SOURCE_TOTAL_GY[1], DVH_SOURCE_TOTAL_GY[2], src_total)))
+  if (src_n < DVH_SOURCE_FRACTIONS[1] || src_n > DVH_SOURCE_FRACTIONS[2])
+    return(list(ok = FALSE, text = sprintf("The source plan's number of fractions must be a whole number from %d to %d; %g was entered.",
+                                           DVH_SOURCE_FRACTIONS[1], DVH_SOURCE_FRACTIONS[2], src_n)))
   if (!isTRUE(single_course))
     return(list(ok = FALSE, text = paste("A DVH summed over a sequential boost, a replan or phases with different numbers of fractions cannot be",
                                          "converted with one number of fractions. Confirm that the DVH is one plan delivered in one course, or assess each phase separately.")))
@@ -289,23 +301,45 @@ identifier_columns <- function(header) {
           n %in% c("mrn", "dob", "id", "name", "patient", "birthday"))
 }
 
-# The dose unit of a column header: exactly one unit token, Gy or cGy, matched as a whole token (review
-# of 2026-12-23, item 2.3). A header naming both ("Dose [cGy] (Gy)") was read as cGy and turned a 60 Gy
-# maximum into 0.6 Gy, "within" its limit. Such a header is refused; the unit is never guessed from the
-# size of the numbers. Returns 1 (Gy), 0.01 (cGy) or NA (no unit).
+# Dose and volume column headers (version 3.4, audit of 2026-12-24, item 3.1). A header is validated
+# as a WHOLE against the supported spellings before any value is read; nothing is inferred from the
+# size of the numbers. Refused: a second dose or volume unit anywhere in the header (in any letter
+# case), a dose per fraction, a biological or relative dose used as the dose axis, and any text that is
+# not part of a supported header. Versions up to 3.3 looked for the unit inside the dose field only, so
+# "Dose [cGy] (Gy)" in an Eclipse table and "Dose (cGy) (GY)" in a CSV were read as cGy and turned a
+# 60 Gy maximum into 0.60 Gy, "within" its limit.
+dose_unit_tokens <- function(text)
+  regmatches(text, gregexpr("(?<![A-Za-z])c?gy(?![A-Za-z])", text, perl = TRUE, ignore.case = TRUE))[[1]]
+volume_unit_tokens <- function(text)
+  regmatches(text, gregexpr("%|(?<![A-Za-z])(cc|cm3|cm\u00b3)(?![A-Za-z0-9])", text, perl = TRUE, ignore.case = TRUE))[[1]]
+squish <- function(x) gsub("\\s+", " ", trimws(gsub("\ufeff", "", x, fixed = TRUE)))
+DOSE_HEADER <- "^(?i)(?:(?:cumulative|absolute|total|physical) )?dose ?[\\[(] ?(?-i)(cGy|Gy)(?i) ?[\\])]$"
+VOLUME_HEADER <- "^(?i)(?:[a-z][a-z ]* )?vol(?:ume)? ?[\\[(] ?(?-i)(%|cc|cm3|cm\u00b3)(?i) ?[\\])]$"
+
+# The scale to Gy of a dose column header: 1 (Gy), 0.01 (cGy), NA when it names no unit at all.
 dvh_unit_scale <- function(header) {
-  tok <- regmatches(header, gregexpr("(?<![A-Za-z])c?Gy(?![A-Za-z])", header, perl = TRUE))[[1]]
+  h <- squish(header)
+  tok <- dose_unit_tokens(h)
   if (length(tok) == 0) return(NA_real_)
-  if (length(unique(tok)) > 1 || length(tok) > 1)
+  if (length(tok) > 1)
     stop("The dose column header names more than one dose unit. Give exactly one, Gy or cGy.", call. = FALSE)
-  if (tok == "cGy") 0.01 else 1
+  m <- regmatches(h, regexec(DOSE_HEADER, h, perl = TRUE))[[1]]
+  if (length(m) == 0)
+    stop(paste("The dose column header is not a supported cumulative course dose, such as 'Dose (Gy)' or 'Dose [cGy]'",
+               "(units spelled exactly Gy or cGy). A dose per fraction, a biological dose or a relative dose is not read as the dose axis."),
+         call. = FALSE)
+  if (m[2] == "cGy") 0.01 else 1
 }
-# The volume unit of a column header: exactly one of % or cc/cm3.
+# The volume unit of a column header: exactly one of % or cc/cm3, in a supported header.
 dvh_volume_unit <- function(header) {
-  pct <- grepl("%", header, fixed = TRUE)
-  cc <- grepl("(?<![A-Za-z])(cc|cm3|cm\u00b3)(?![A-Za-z])", header, ignore.case = TRUE, perl = TRUE)
-  if (pct && cc) stop("The volume column header names more than one volume unit. Give exactly one, % or cc.", call. = FALSE)
-  if (pct) "%" else if (cc) "cc" else NA_character_
+  h <- squish(header)
+  tok <- volume_unit_tokens(h)
+  if (length(tok) == 0) return(NA_character_)
+  if (length(tok) > 1) stop("The volume column header names more than one volume unit. Give exactly one, % or cc.", call. = FALSE)
+  m <- regmatches(h, regexec(VOLUME_HEADER, h, perl = TRUE))[[1]]
+  if (length(m) == 0)
+    stop("The volume column header is not a supported cumulative volume, such as 'Volume (%)' or 'Volume (cc)'.", call. = FALSE)
+  if (m[2] == "%") "%" else "cc"
 }
 
 # Parse an Eclipse-style text DVH export (one or more structures, each with a
@@ -322,7 +356,9 @@ parse_dvh_eclipse <- function(lines) {
     blk <- lines[starts[k]:ends[k]]
     name <- gsub("\\s+", " ", trimws(sub("^\\s*Structure\\s*:", "", blk[1])))
     # The table header names both columns; metadata lines such as "Max Dose [cGy]: ..." do not.
-    h <- grep("Dose \\[c?Gy\\].*Volume \\[", blk)
+    # Found loosely (any letter case, any bracketing) so that a malformed header is REFUSED below with its
+    # reason, not skipped (audit of 2026-12-24, item 3.1).
+    h <- which(grepl("dose", blk, ignore.case = TRUE) & grepl("vol", blk, ignore.case = TRUE) & !grepl(":", blk, fixed = TRUE))
     # A blank or repeated structure name is refused before anything is stored (review F01 of
     # 2026-10-26): a second block of the same name used to replace the first silently. Names that
     # differ only in case or spacing are the same structure (review P1.3, 2026-12-16).
@@ -342,20 +378,34 @@ parse_dvh_eclipse <- function(lines) {
     # "... Volume [%]". Every data row must have exactly that many fields (review F01).
     cols <- regmatches(hdr, gregexpr("[^\\[\\]]*\\[[^]]*\\]", hdr, perl = TRUE))[[1]]
     n_fields <- length(cols)
+    at <- sprintf("Structure '%s' (line %d)", name, starts[k] + h[1] - 1)
+    # Every character of the header belongs to a recognized column (audit item 3.1): text outside the
+    # bracketed columns, such as a second unit in parentheses, used to fall into the next column unread.
+    if (!identical(gsub("\\s+", "", paste(cols, collapse = "")), gsub("\\s+", "", hdr)))
+      stop(at, ": the table header has text that is not part of a column. Export 'Dose [Gy]' or 'Dose [cGy]', ",
+           "optionally 'Relative dose [%]', and one cumulative volume column.")
+    col <- squish(cols)
     # Exactly one absolute dose column and one cumulative volume column (review of 2026-12-23, item
     # 2.3): with two of either, the first used to be taken silently, whatever the second said. Eclipse's
-    # optional "Relative dose [%]" column is neither (its name does not start with "Dose" or hold "Volume").
-    dcol <- grep("(^|\\s)Dose \\[c?Gy\\]", cols)
-    vcol <- grep("Volume \\[", cols)
+    # optional "Relative dose [%]" column is the only other column accepted.
+    is_dose <- grepl("^Dose \\[(Gy|cGy)\\]$", col)
+    is_rel <- grepl("^Relative dose \\[%\\]$", col)
+    is_vol <- grepl("^(Ratio of Total Structure |Structure |Cumulative |Absolute )?Volume \\[(%|cm\u00b3|cm3|cc)\\]$", col)
+    dcol <- which(is_dose); vcol <- which(is_vol)
+    if (length(dcol) > 1)
+      stop(at, ": the table header has ", length(dcol), " absolute dose columns. Export exactly one, in Gy or in cGy.")
+    if (length(dose_unit_tokens(hdr)) > 1)
+      stop(at, ": the table header names more than one dose unit. Export exactly one absolute dose column, in Gy or in cGy.")
+    if (any(!(is_dose | is_rel | is_vol)))
+      stop(at, ": column ", which(!(is_dose | is_rel | is_vol))[1], " of the table header is not supported. Supported columns are ",
+           "'Dose [Gy]' or 'Dose [cGy]' (the whole-course dose), 'Relative dose [%]' and a cumulative volume in [%] or [cm\u00b3].")
     if (length(dcol) != 1)
-      stop("Structure '", name, "' (line ", starts[k] + h[1] - 1, "): the table header has ", length(dcol),
-           " absolute dose columns. Export exactly one, in Gy or in cGy.")
+      stop(at, ": the table header has ", length(dcol), " absolute dose columns. Export exactly one, in Gy or in cGy.")
     if (length(vcol) != 1)
-      stop("Structure '", name, "' (line ", starts[k] + h[1] - 1, "): the table header has ", length(vcol),
-           " volume columns. Export exactly one cumulative volume column, in % or in cm\u00b3.")
-    scale <- dvh_unit_scale(cols[dcol])
-    vol_unit <- if (grepl("Volume \\[%\\]", cols[vcol])) "%" else if (grepl("Volume \\[(cm\u00b3|cm3|cc)\\]", cols[vcol])) "cc" else NA
-    if (is.na(vol_unit)) stop("Structure '", name, "': volume column must be in % or cm\u00b3.")
+      stop(at, ": the table header has ", length(vcol), " volume columns. Export exactly one cumulative volume column, in % or in cm\u00b3.")
+    if (sum(is_rel) > 1) stop(at, ": the table header has more than one relative dose column.")
+    scale <- if (grepl("cGy", col[dcol], fixed = TRUE)) 0.01 else 1
+    vol_unit <- if (grepl("[%]", col[vcol], fixed = TRUE)) "%" else "cc"
     # Every non-blank line after the column header is a data row (review R10): a malformed or
     # non-finite row is refused with its line number, never dropped.
     idx <- if (h[1] < length(blk)) (h[1] + 1):length(blk) else integer()
@@ -404,8 +454,16 @@ parse_dvh_csv <- function(lines) {
   dcol <- grep("dose", nm, ignore.case = TRUE)
   vcol <- grep("vol", nm, ignore.case = TRUE)
   scol <- grep("struct|roi|organ", nm, ignore.case = TRUE)
-  if (length(dcol) != 1 || length(vcol) != 1)
+  # A unit named anywhere else in the header line is a competing unit (audit of 2026-12-24, item 3.1).
+  if (length(dcol) != 1 || length(vcol) != 1 || length(intersect(dcol, vcol)))
     stop("The CSV needs exactly one dose column and one volume column (headers containing 'dose' and 'vol').")
+  if (length(dose_unit_tokens(paste(nm, collapse = " | "))) > 1)
+    stop("The dose column header names more than one dose unit. Give exactly one, Gy or cGy.", call. = FALSE)
+  # Every column is accounted for: dose, volume, at most one structure column, and identifier-named
+  # columns that are empty. Any other column is refused, never ignored.
+  other <- setdiff(seq_along(nm), c(dcol, vcol, scol, identifier_columns(nm)))
+  if (length(other))
+    stop(sprintf("Column %d of the CSV is not a dose, volume or structure column. Remove it: every column must be accounted for.", other[1]))
   scale <- dvh_unit_scale(nm[dcol])
   if (is.na(scale)) stop("The dose column header must give the unit, Gy or cGy (e.g. 'Dose (Gy)').")
   vol_unit <- dvh_volume_unit(nm[vcol])
@@ -540,7 +598,7 @@ oar_row <- function(lib, organ_key, input, m, d, library = "QUANTEC", ab = NULL,
   row <- pick_constraint(lib, organ_key, library, m)
   entered <- !(is.null(input) || is.null(input$value) || (is.numeric(input$value) && length(input$value) == 1 && is.na(input$value)))
   base <- data.frame(organ = o$label, metric = o$metric, library = library, ab = ab,
-                     source = NA_character_, source_metric = NA_character_, source_fractionation = NA_character_,
+                     source = NA_character_, source_structure = NA_character_, source_metric = NA_character_, source_fractionation = NA_character_,
                      basis = NA_character_, operator = NA_character_, source_n = NA_real_,
                      limit_eqd2 = NA_real_, limit_physical = NA_real_, planned_physical = NA_real_, planned_eqd2 = NA_real_,
                      planned_max_lo = NA_real_, planned_max_hi = NA_real_, planned_lo = NA_real_, planned_hi = NA_real_,
@@ -555,6 +613,7 @@ oar_row <- function(lib, organ_key, input, m, d, library = "QUANTEC", ab = NULL,
   mean_metric <- o$metric == "Dmean"
   basis <- if (mean_metric) "physical" else "EQD2"
   base$source <- sprintf("%s (%s, %s)", row$source_short, row$id, row$page)
+  base$source_structure <- row$organ                # the constraint's own structure name; the app's organ label can be looser
   base$source_metric <- source_metric_text(row, o$metric)
   base$source_fractionation <- source_fractionation_text(row)
   base$basis <- if (mean_metric) "physical mean (source metric)" else sprintf("EQD2 (LQ-converted, α/β %g Gy)", ab)

@@ -114,3 +114,198 @@ test_that("2.3: the three native HYHOPE tables have ordered cut points and a maj
     }
   }
 })
+
+# --- 3.1: the whole dose header is validated before any value is read ---------------------------------
+
+tmp_file <- function(lines, ext = ".txt") { f <- tempfile(fileext = ext); writeLines(lines, f, useBytes = TRUE); f }
+read_dvh <- function(f) read_dvh_upload(f, file.size(f))
+ecl_file <- function(hdr, rows = c("0 100", "59 1", "60 0")) tmp_file(c("Structure: Mandible", hdr, rows))
+csv_file <- function(hdr, rows = c("Mandible,0,100", "Mandible,59,1", "Mandible,60,0")) tmp_file(c(hdr, rows), ".csv")
+
+test_that("3.1: an Eclipse header with a second, parenthesized dose unit is refused (was read as 0.60 Gy, within)", {
+  expect_error(read_dvh(ecl_file("Dose [cGy] (Gy)   Ratio of Total Structure Volume [%]")), "more than one dose unit")
+  expect_error(read_dvh(ecl_file("Dose [cGy] (GY)   Ratio of Total Structure Volume [%]")), "more than one dose unit")
+  expect_error(read_dvh(ecl_file("Dose [Gy] total   Ratio of Total Structure Volume [%]")), "not supported|not part of a column")
+  expect_error(read_dvh(ecl_file("Dose [Gy]   Ratio of Total Structure Volume [%] approx")), "not part of a column")
+  expect_error(read_dvh(ecl_file("Dose per fraction [Gy]   Ratio of Total Structure Volume [%]", c("0 100", "2.95 1", "3 0"))), "not supported")
+  expect_error(read_dvh(ecl_file("Dose [GY]   Ratio of Total Structure Volume [%]")), "not supported")
+  expect_error(read_dvh(ecl_file("BED [Gy]   Ratio of Total Structure Volume [%]")), "table header|not supported")
+  expect_error(read_dvh(ecl_file("Relative dose [%]   Ratio of Total Structure Volume [%]", c("0 100", "98 1", "100 0"))), "0 absolute dose columns")
+  # Valid controls: Gy and cGy give the same curve; the relative-dose column is accepted in any position.
+  gy <- read_dvh(ecl_file("Dose [Gy]   Ratio of Total Structure Volume [%]"))$Mandible
+  cgy <- read_dvh(ecl_file("Dose [cGy]   Ratio of Total Structure Volume [%]", c("0 100", "5900 1", "6000 0")))$Mandible
+  expect_equal(gy$dose, c(0, 59, 60)); expect_equal(cgy$dose, gy$dose)
+  rel <- read_dvh(ecl_file("Relative dose [%]   Dose [Gy]   Ratio of Total Structure Volume [%]", c("0 0 100", "107 59 1", "109 60 0")))$Mandible
+  expect_equal(rel$dose, gy$dose)
+  cc <- read_dvh(ecl_file("Dose [Gy]   Structure Volume [cm\u00b3]", c("0 50", "59 0.5", "60 0")))$Mandible
+  expect_identical(attr(cc, "volume_unit"), "cc")
+  # The valid 59-60 Gy top bin fails the 20-fraction mandible limit and is in the major band.
+  row <- oar_row(L, "mandible", list(mode = "dvh", value = gy), 20, 2.75, "HYHOPE", 3)
+  expect_equal(c(row$planned_max_lo, row$planned_max_hi), c(59, 60))
+  expect_identical(status_class(row$status), "exceeds"); expect_identical(row$protocol_band, "major deviation")
+})
+
+test_that("3.1: a CSV header with two dose units, a per-fraction dose or an unaccounted column is refused", {
+  expect_error(read_dvh(csv_file("Structure,Dose (cGy) (GY),Volume (%)")), "more than one dose unit")
+  expect_error(read_dvh(csv_file("Structure,Dose (cGy),Volume (%) Gy")), "more than one dose unit")
+  expect_error(read_dvh(csv_file("Structure,Dose per fraction (Gy),Volume (%)", c("Mandible,0,100", "Mandible,2.95,1", "Mandible,3,0"))),
+               "not a supported cumulative course dose")
+  expect_error(read_dvh(csv_file("Structure,Dose (GY),Volume (%)")), "not a supported cumulative course dose")
+  expect_error(read_dvh(csv_file("Structure,BED dose (Gy),Volume (%)")), "not a supported cumulative course dose")
+  expect_error(read_dvh(csv_file("Structure,Dose (Gy),Volume (%),Comment", c("Mandible,0,100,a", "Mandible,59,1,b", "Mandible,60,0,c"))),
+               "every column must be accounted for")
+  expect_error(read_dvh(csv_file("Structure,Dose (Gy),Volume (ml)")), "unit")
+  ok <- read_dvh(csv_file("Structure,Dose (cGy),Volume (%)", c("Mandible,0,100", "Mandible,5900,1", "Mandible,6000,0")))$Mandible
+  expect_equal(ok$dose, c(0, 59, 60))
+  expect_equal(read_dvh(csv_file("Structure,Cumulative dose [Gy],Volume [%]"))$Mandible$dose, c(0, 59, 60))
+})
+
+# --- 3.2: source plan values and their confirmation are bound to the uploaded plan ---------------------
+
+text_of <- function(x) gsub("\\s+", " ", gsub("<[^>]+>", " ", paste(as.character(x), collapse = " ")))
+up <- function(f) { g <- tempfile(fileext = ".csv"); file.copy(f, g); data.frame(name = "a.csv", size = file.size(g), type = "text/csv", datapath = g) }
+oar_base <- list(library = "HYHOPE", ab_cord = 2, ab_oar = 3, mode = "dvh", use_in_search = FALSE)
+blank_maps <- stats::setNames(as.list(rep("", nrow(OAR_ORGANS))), paste0("s_", OAR_ORGANS$key))
+mand <- function(t) t[t$organ == "Mandible", ]
+
+test_that("3.2: the source plan's dose and fractions are held to the advertised limits before any scaling", {
+  sp <- function(...) dvh_source_plan(...)
+  bad <- sp(5500, 20, TRUE, "projection", 20, 2.75)                    # 5500 typed as Gy gave a scale of 0.01
+  expect_false(bad$ok); expect_match(bad$text, "between 1 and 200 Gy"); expect_match(bad$text, "cGy")
+  expect_false(sp(0.5, 20, TRUE, "projection", 20, 2.75)$ok)
+  expect_false(sp(70, 200, TRUE, "projection", 20, 2.75)$ok)
+  expect_match(sp(70, 101, TRUE, "projection", 20, 2.75)$text, "from 1 to 100")
+  expect_false(sp(Inf, 20, TRUE, "projection", 20, 2.75)$ok)
+  expect_false(sp(c(55, 70), 20, TRUE, "projection", 20, 2.75)$ok)
+  expect_true(sp(200, 100, TRUE, "projection", 20, 2.75)$ok)           # the limits themselves are accepted
+  expect_true(sp(1, 1, TRUE, "projection", 20, 2.75)$ok)
+})
+
+test_that("3.2 in the app: a status needs an explicit confirmation, and any change of what was confirmed withdraws it", {
+  st <- shiny::reactiveVal(list(regimen = list(m = 20, d = 2.75, T = 26)))
+  f1 <- csv_file("Structure,Dose (Gy),Volume (%)", c("Mandible,0,100", "Mandible,59,1", "Mandible,60,0"))
+  withr::local_dir(app_abs)
+  shiny::testServer(oar_server, args = list(settings = st), {
+    do.call(session$setInputs, c(oar_base, blank_maps, list(dvh_file = up(f1))))
+    expect_false(download_ready())                                     # a loaded file with nothing assigned gives no file
+    session$setInputs(s_mandible = "Mandible", dvh_total = 5500, dvh_fx = 35, dvh_single = TRUE, dvh_intent = "projection")
+    expect_error(tab(), "between 1 and 200 Gy")                        # was a 0.01 multiplier and "within"
+    session$setInputs(dvh_total = 70)
+    expect_error(tab(), "Not confirmed")                               # valid inputs alone give no status
+    expect_false(download_ready())
+    expect_match(text_of(output$dvh_msg), "Confirm: this file")
+    session$setInputs(dvh_confirm = 1)
+    r <- mand(tab())
+    expect_equal(c(r$planned_max_lo, r$planned_max_hi), c(59, 60) * 55 / 70)
+    expect_true(download_ready())
+    expect_identical(r$source_structure, "Mandible")
+    # Each element of what was confirmed, changed alone, withdraws the confirmation.
+    for (ch in list(list(dvh_total = 66), list(dvh_fx = 33), list(library = "QUANTEC"), list(s_cord = "Mandible", s_mandible = ""))) {
+      back <- lapply(stats::setNames(names(ch), names(ch)), function(n) input[[n]])
+      do.call(session$setInputs, ch)
+      expect_false(dvh_state()$ok, info = names(ch)[1]); expect_false(download_ready(), info = names(ch)[1])
+      do.call(session$setInputs, back)
+      expect_true(dvh_state()$ok, info = names(ch)[1])                 # the confirmed set, restored exactly, is still confirmed
+    }
+    st(list(regimen = list(m = 25, d = 2.2, T = 33))); session$flushReact()
+    expect_error(tab(), "Not confirmed")                               # a new evaluated prescription is a new projection
+    session$setInputs(dvh_confirm = 2)
+    expect_equal(mand(tab())$planned_max_hi, 60 * 55 / 70)
+  })
+})
+
+test_that("3.2 in the app: a replaced upload never borrows the previous plan's dose, fractions, use or confirmation", {
+  st <- shiny::reactiveVal(list(regimen = list(m = 20, d = 2.75, T = 26)))
+  f1 <- csv_file("Structure,Dose (Gy),Volume (%)", c("Mandible,0,100", "Mandible,59,1", "Mandible,60,0"))
+  f2 <- csv_file("Structure,Dose (Gy),Volume (%)", c("Mandible,0,100", "Mandible,60,1", "Mandible,61,0"))
+  withr::local_dir(app_abs)
+  shiny::testServer(oar_server, args = list(settings = st), {
+    do.call(session$setInputs, c(oar_base, blank_maps, list(dvh_file = up(f1))))
+    session$setInputs(s_mandible = "Mandible", dvh_total = 70, dvh_fx = 35, dvh_single = TRUE, dvh_intent = "projection")
+    session$setInputs(dvh_confirm = 1)
+    expect_equal(mand(tab())$planned_max_hi, 60 * 55 / 70)
+    # The second file arrives while the browser still holds 70 Gy, 35 fractions, the mapping and the use
+    # (testServer does not apply the server's field resets, which is the case to protect against).
+    session$setInputs(dvh_file = up(f2))
+    expect_identical(input$dvh_total, 70); expect_identical(input$s_mandible, "Mandible")
+    expect_error(tab(), "Not confirmed")                               # was evaluated as 47.14-47.93 Gy with the old plan
+    expect_false(download_ready())
+    session$setInputs(dvh_confirm = 2)                                 # explicit reconfirmation for the new file
+    expect_equal(c(mand(tab())$planned_max_lo, mand(tab())$planned_max_hi), c(60, 61) * 55 / 70)
+    # valid -> invalid: nothing of the valid file survives
+    session$setInputs(dvh_file = up(csv_file("Structure,Dose (cGy) (GY),Volume (%)")))
+    expect_null(dvh()); expect_false(download_ready())
+    expect_match(text_of(output$dvh_msg), "more than one dose unit")
+    expect_true(all(is.na(tab()$planned_physical)))                    # no status from the earlier curve
+    expect_null(session$returned()$dvh_use)
+    # A file with the same name and content is still a new generation.
+    session$setInputs(dvh_file = up(f2))
+    expect_error(tab(), "Not confirmed")
+  })
+})
+
+test_that("3.2 in the app: one curve cannot stand for several organs; five distinct curves are assessed", {
+  st <- shiny::reactiveVal(list(regimen = list(m = 20, d = 2.75, T = 26)))
+  nm <- c("Cord", "CordPRV", "Stem", "StemPRV", "Mandible")
+  five <- csv_file("Structure,Dose (Gy),Volume (%)", unlist(lapply(nm, function(s) sprintf("%s,%s", s, c("0,100", "24,1", "25,0")))))
+  keys <- c("cord", "cord_prv", "brainstem", "brainstem_prv", "mandible")
+  withr::local_dir(app_abs)
+  shiny::testServer(oar_server, args = list(settings = st), {
+    do.call(session$setInputs, c(oar_base, blank_maps, list(dvh_file = up(five), dvh_total = 55, dvh_fx = 20, dvh_single = TRUE, dvh_intent = "source")))
+    do.call(session$setInputs, stats::setNames(as.list(rep("Mandible", 5)), paste0("s_", keys)))
+    expect_error(tab(), "assigned to more than one organ")             # was: five mandatory metrics assessed and within
+    expect_error(coverage(), "assigned to more than one organ")
+    expect_false(isTRUE(dvh_state()$confirmable)); expect_false(download_ready())
+    session$setInputs(dvh_confirm = 1)                                 # a confirmation cannot override it
+    expect_error(tab(), "assigned to more than one organ")
+    do.call(session$setInputs, stats::setNames(as.list(nm), paste0("s_", keys)))
+    session$setInputs(dvh_confirm = 2)
+    t <- tab()
+    expect_identical(sum(t$entered), 5L)
+    expect_true(all(status_class(t$status[t$entered]) == "within"))
+    expect_length(coverage()$mandatory_unassessed, 0)
+    session$setInputs(s_cord_prv = "")                                 # a missing organ is unassessed, never a pass
+    session$setInputs(dvh_confirm = 3)
+    expect_identical(coverage()$mandatory_unassessed, "Spinal cord + 5 mm")
+  })
+})
+
+# --- 3.3: an edited Gy field does not reconfirm another organ -------------------------------------------
+
+test_that("3.3 in the app: after a regimen change, editing or clearing one Gy field leaves the other organs stale", {
+  st <- shiny::reactiveVal(list(regimen = list(m = 20, d = 2.75, T = 26)))
+  blank_g <- stats::setNames(as.list(rep(NA_real_, nrow(OAR_ORGANS))), paste0("g_", OAR_ORGANS$key))
+  withr::local_dir(app_abs)
+  shiny::testServer(oar_server, args = list(settings = st), {
+    do.call(session$setInputs, c(modifyList(oar_base, list(mode = "gy")), blank_g))
+    session$setInputs(g_mandible = 60, g_cord = 42)
+    expect_equal(mand(tab())$planned_physical, 60)
+    st(list(regimen = list(m = 35, d = 2, T = 47))); session$flushReact()
+    expect_error(tab(), "entered for another regimen")
+    session$setInputs(g_cord = 43)                                     # only the cord is re-entered
+    expect_identical(gy_stale_organs(), "mandible")                    # was: the old mandible value current and within
+    expect_error(tab(), "Mandible \\(entered for 20 x 2.75 Gy\\)")
+    expect_false(download_ready())
+    session$setInputs(g_cord = NA)                                     # clearing one field leaves the other stale
+    expect_identical(gy_stale_organs(), "mandible")
+    session$setInputs(g_cord = 43, gy_confirm = 1)                     # the explicit whole-set confirmation
+    expect_equal(mand(tab())$planned_physical, 60)
+    st(list(regimen = list(m = 20, d = 2.75, T = 26))); session$flushReact()
+    expect_setequal(gy_stale_organs(), c("mandible", "cord"))          # now tagged for 35 x 2 Gy
+    st(list(regimen = list(m = 35, d = 2, T = 47))); session$flushReact()
+    expect_length(gy_stale_organs(), 0)                                # back at the regimen they were confirmed for
+    session$setInputs(mode = "percent"); expect_length(gy_stale_organs(), 0)
+    expect_true(all(is.na(tab()$planned_physical)))                    # Gy values never enter percent mode
+    session$setInputs(mode = "gy"); expect_equal(mand(tab())$planned_physical, 60)
+  })
+})
+
+test_that("3.3 in the app: a Gy value present when the session starts is tagged with its regimen too", {
+  st <- shiny::reactiveVal(list(regimen = list(m = 20, d = 2.75, T = 26)))
+  withr::local_dir(app_abs)
+  shiny::testServer(oar_server, args = list(settings = st), {
+    do.call(session$setInputs, c(modifyList(oar_base, list(mode = "gy")), list(g_mandible = 60)))
+    st(list(regimen = list(m = 35, d = 2, T = 47))); session$flushReact()
+    expect_identical(gy_stale_organs(), "mandible")
+  })
+})

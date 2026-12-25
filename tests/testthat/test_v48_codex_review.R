@@ -221,6 +221,7 @@ test_that("2.3 in the app: no assumed 70 Gy, a 55 Gy DVH is a source review only
     session$setInputs(s_mandible = "Mandible")
     expect_error(tab(), "Enter the prescription total dose and the number of fractions")    # 4.7.0: a status at an assumed 70 Gy
     session$setInputs(dvh_total = 55, dvh_fx = 20, dvh_single = TRUE, dvh_intent = "source")
+    session$setInputs(dvh_confirm = 1)                                # 4.8.1 (audit item 3.2): a status needs an explicit confirmation
     r <- tab()[tab()$organ == "Mandible", ]
     expect_equal(c(r$planned_max_lo, r$planned_max_hi), c(54, 55))
     expect_identical(source_plan()$mode, "source")
@@ -228,6 +229,7 @@ test_that("2.3 in the app: no assumed 70 Gy, a 55 Gy DVH is a source review only
     expect_error(tab(), "not a review of the source plan")
     session$setInputs(dvh_intent = "projection")
     expect_identical(source_plan()$mode, "projection")
+    session$setInputs(dvh_confirm = 2)
     expect_match(text_of(output$dvh_msg), "PROJECTION, not a measured plan")
     session$setInputs(dvh_file = up(dvh_csv("Structure,Dose [cGy] (Gy),Volume (%)")))
     expect_null(dvh())                                                # nothing of the first file is kept
