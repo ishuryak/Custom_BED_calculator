@@ -1,6 +1,6 @@
-# Custom BED calculator: 4.7.0 served, 4.8.1 on this branch
+# Custom BED calculator: version 4.8.1
 
-**Status on 2026-12-25.** The site serves version 4.7.0 (page title checked on 2026-12-25). This branch (`v481_audit_repairs_2026_12_25`) holds version 4.8.1, which is local, not pushed and not deployed. Version 4.8.0 (branch `codex_review_2026_12_23`) was never deployed: an implementation audit on 2026-12-24 found 15 defects in it, and 4.8.1 repairs them.
+**Status on 2026-12-25.** The site serves version 4.8.1, deployed on 2026-12-25 at `35088a1` from branch `v481_audit_repairs_2026_12_25` with `Rscript tools/deploy.R` (page title and an 85-check browser walkthrough of the live site confirmed the same day). It replaced version 4.7.0. Version 4.8.0 (branch `codex_review_2026_12_23`) was never deployed: an implementation audit on 2026-12-24 found 15 defects in it, and 4.8.1 repairs them.
 
 **Use the calculator:** https://ishuryak.shinyapps.io/custom_bed_calculator_v4/ · **Source of the served version:** branch `v4` of https://github.com/ishuryak/Custom_BED_calculator
 
@@ -71,7 +71,7 @@ run_app.bat                     # or: Rscript tools/launch.R
 
 Each prints the R and package versions it used. Without the restore step the app still starts with whatever packages are installed in R, and says so; results from such a session are not from the release environment. On 2026-10-19 a restore into an empty library installed 68 packages as binaries, and `tools/run_tests.R` then gave 2541 expectations, 0 failed, 0 errors, 0 warnings.
 
-## Changes in version 4.8.1 (implementation audit of 2026-12-24; local branch `v481_audit_repairs_2026_12_25`, not pushed, not deployed)
+## Changes in version 4.8.1 (implementation audit of 2026-12-24; deployed 2026-12-25 at `35088a1`)
 
 **Changes published numbers: no for the main list and every BED value; yes for three kinds of result.** The main list (69 doses by default, 9 with the trial-count early model), every BED value and every draw file are unchanged. Three kinds of result move. Under Uncertainty with applied maximum-dose organ limits and drawn organ α/β, each draw is now compared with its own converted limit (4.8.0 and the served 4.7.0 used the first draw's limit for all). The Both-model screen now uses the comparison's own calendar and the candidate calendar of the custom search (35 × 2 Gy with six-a-week candidates: 5 regimens listed before, 0 now; the HYPNO control with five-a-week candidates: 0 before, 6 now). An Uncertainty search in which no draw is evaluable under both tumor models lists no dose and says why. Uncertainty files are version 3.4 and organ rules 3.4. Uncertainty files of version 3.3 are refused with the reason.
 

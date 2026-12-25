@@ -1,6 +1,6 @@
 # Version 4.8.1: repairs from the implementation audit of 2026-12-24
 
-**Status:** implemented on local branch `v481_audit_repairs_2026_12_25` (from `b2c4cfe`). Not pushed, not deployed.
+**Status:** implemented on local branch `v481_audit_repairs_2026_12_25` (from `b2c4cfe`). Igor Shuryak authorized the push and the deployment on 2026-12-25. Pushed and deployed that day at `35088a1`. The live walkthrough passed 85 of 85 checks (`docs/development/2026_10_28_v4/walkthrough/20261225_164011_live`).
 **Changes published numbers:** no for the main list and every BED value (69 doses by default, 9 with the
 trial-count early model). Yes for Uncertainty results with applied maximum-dose organ limits, for
 Both-model lists on other calendars and for searches with nothing evaluable. Details: `docs/FIXES.md`.
