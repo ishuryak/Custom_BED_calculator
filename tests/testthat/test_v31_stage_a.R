@@ -290,7 +290,8 @@ test_that("OAR-02: HYHOPE PRVs are organs of their own; a cord PRV above its lim
 
 test_that("OAR-02: HYHOPE's strict '<' limit: cord exactly 37 Gy in 15 fractions is not per protocol", {
   expect_equal(oar_row(lib, "cord", list(mode = "gy", value = 37), 15, 37 / 15, "HYHOPE", ab = 2)$status,
-               "exceeds the converted constraint")
+               # 4.8.1 (audit of 2026-12-24, item 2.2): equality is worded as not meeting the strict "<".
+               "does not meet the converted constraint (equal to it; the source requires strictly below)")
   expect_false(build_oar_check(lib, list(cord = 100), "HYHOPE")(15, 37 / 15))
 })
 

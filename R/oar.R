@@ -92,8 +92,16 @@ physical_from_eqd2 <- function(E, n, ab) n / 2 * (-ab + sqrt(ab^2 + 4 * E * (2 +
 
 # EQD2 of a constraint row: limits stated in 2-Gy fractions (n_fractions 0)
 # are EQD2 already; others are converted from their own fractionation.
+#
+# n_fractions is ONE source number of fractions (a constraint row has one); limit_gy and ab may be
+# vectors, and the result has one value per alpha/beta. Version 3.4 (audit of 2026-12-24, item 2.1):
+# this used ifelse(n_fractions == 0, ...), whose result is as short as its scalar test, so a vector of
+# drawn alpha/beta values returned only the FIRST draw's limit and every draw was compared with it.
 constraint_eqd2 <- function(limit_gy, n_fractions, ab) {
-  ifelse(n_fractions == 0, limit_gy, eqd2_physical(limit_gy, n_fractions, ab))
+  if (length(n_fractions) != 1 || !is.finite(n_fractions) || n_fractions < 0 || n_fractions != round(n_fractions))
+    stop("constraint_eqd2: the source number of fractions must be one whole number, 0 or more.", call. = FALSE)
+  if (n_fractions == 0) return(rep_len(limit_gy, max(length(limit_gy), length(ab))))
+  eqd2_physical(limit_gy, n_fractions, ab)
 }
 
 # Physical limit at m fractions of a constraint (limit_gy at n_fractions).
@@ -112,10 +120,20 @@ limit_met <- function(planned, limit, op = "\u2264") {
 # (vector over draws or regimens); ab: organ alpha/beta (same length or 1).
 # A mean-dose limit is a physical mean: compared on physical dose, whatever
 # alpha/beta. A maximum is compared as EQD2 (LQ conversion).
-organ_meets <- function(row, metric, phys, m, ab) {
-  if (metric == "Dmean") return(limit_met(phys, row$limit_gy, row$operator))
-  limit_met(eqd2_physical(phys, m, ab), constraint_eqd2(row$limit_gy, row$n_fractions, ab), row$operator)
+#
+# Version 3.4 (audit of 2026-12-24, item 2.2): at a table's OWN number of fractions a maximum is
+# compared as the physical dose against the tabulated limit. E(D, n, b) increases with D for b > 0, so
+# E(D) < E(L) at the same n is exactly D < L whatever the alpha/beta, and comparing the physical doses
+# keeps the status, the protocol band and the searches on one decision at equality.
+# organ_compare() returns list(met, equal): equal marks a value within the rounding tolerance of the
+# limit (it fails a strict "<" and passes "≤").
+native_table <- function(row, m) row$n_fractions > 0 && isTRUE(all.equal(as.numeric(row$n_fractions), as.numeric(m)))
+organ_compare <- function(row, metric, phys, m, ab) {
+  if (metric == "Dmean" || native_table(row, m)) { x <- phys; L <- row$limit_gy }
+  else { x <- eqd2_physical(phys, m, ab); L <- constraint_eqd2(row$limit_gy, row$n_fractions, ab) }
+  list(met = limit_met(x, L, row$operator), equal = abs(x - L) <= 1e-9)
 }
+organ_meets <- function(row, metric, phys, m, ab) organ_compare(row, metric, phys, m, ab)$met
 
 no_constraint_error <- function(organ_key, library) {
   stop(sprintf("%s has no verified constraint in the %s library. Clear its dose or choose another library.",
@@ -437,19 +455,24 @@ read_dvh_upload <- function(path, size) {
 # Status of a planned value against a limit, in words. basis "EQD2": a
 # maximum compared with its LQ-converted constraint; "physical": a mean
 # compared with the source's physical mean limit.
-oar_status <- function(planned, limit, op = "≤", basis = "EQD2") {
+# met and equal come from organ_compare() where a constraint row is at hand, so the status follows the
+# same decision as the band and the searches. A value equal to a strict limit is not "exceeds": it is
+# reported as not meeting the strict "<" (audit of 2026-12-24, item 2.2). Its class is still "exceeds".
+oar_status <- function(planned, limit, op = "≤", basis = "EQD2", met = limit_met(planned, limit, op),
+                       equal = abs(planned - limit) <= 1e-9) {
   what <- if (identical(basis, "physical")) "the source limit" else "the converted constraint"
   ifelse(is.na(planned), "not assessed",
-    ifelse(!limit_met(planned, limit, op), paste("exceeds", what),
+    ifelse(!met, ifelse(equal, paste("does not meet", what, "(equal to it; the source requires strictly below)"),
+                        paste("exceeds", what)),
       ifelse(planned > limit * (1 - NEAR_FRACTION), paste("within 5% of", what), "within")))
 }
-status_exceeds <- function(status) grepl("^exceeds", status)
+status_exceeds <- function(status) grepl("^(exceeds|does not meet)", status)
 # Four-way class of a status (review R05): an indeterminate or unassessed status is never "within".
 # Only a status that says "within" is within (review P1.4, 2026-12-16): unknown text, NA and every
 # "not assessed: ..." variant are "not assessed", never a pass.
 status_class <- function(status) {
   ifelse(is.na(status), "not assessed",
-    ifelse(grepl("^exceeds", status), "exceeds",
+    ifelse(grepl("^(exceeds|does not meet)", status), "exceeds",
       ifelse(grepl("^indeterminate", status), "indeterminate",
         ifelse(grepl("^within", status), "within", "not assessed"))))
 }
@@ -478,8 +501,12 @@ protocol_band <- function(lib, organ_key, library, m, lo, hi = lo) {
                    as.integer(row$n_fractions), m))
   at <- h[h$n_fractions == m, , drop = FALSE]
   minor <- at$limit_gy[at$level == "minor_deviation"]
-  band <- function(v) if (v < row$limit_gy) "per protocol" else
-    if (length(minor) == 1 && minor > row$limit_gy && v < minor) "minor variation" else "major deviation"
+  # The stored operator of every row is the PASS-side comparison (the protocol's own event trigger for a
+  # deviation is the complement, at or above the value). Both cut points use limit_met(), the routine
+  # the status uses, so equality gives one answer everywhere (audit of 2026-12-24, item 2.2).
+  minor_op <- at$operator[at$level == "minor_deviation"]
+  band <- function(v) if (limit_met(v, row$limit_gy, row$operator)) "per protocol" else
+    if (length(minor) == 1 && minor > row$limit_gy && limit_met(v, minor, minor_op)) "minor variation" else "major deviation"
   a <- band(lo); b <- band(hi)
   if (identical(a, b)) a else sprintf("indeterminate: %s to %s at this DVH resolution", a, b)
 }
@@ -583,15 +610,19 @@ oar_row <- function(lib, organ_key, input, m, d, library = "QUANTEC", ab = NULL,
   base$planned_eqd2 <- pl$eqd2
   q <- function(x) if (mean_metric) x else eqd2_physical(x, m, ab)    # the compared quantity
   planned <- if (mean_metric) pl$phys else pl$eqd2
-  base$margin_gy <- base$margin_lo <- base$margin_hi <- lim - planned
+  # A residual below the rounding tolerance is shown as zero, after the decision is taken.
+  tidy <- function(x) ifelse(abs(x) <= 1e-9, 0, x)
+  cmp <- function(x) organ_compare(row, o$metric, x, m, ab)          # x: a physical dose in m fractions
+  status_at <- function(x) { k <- cmp(x); oar_status(q(x), lim, row$operator, basis, k$met, k$equal) }
+  base$margin_gy <- base$margin_lo <- base$margin_hi <- tidy(lim - planned)
   base$planned_lo <- base$planned_hi <- pl$phys
-  base$status <- oar_status(planned, lim, row$operator, basis)
+  base$status <- status_at(pl$phys)
   if (!is.null(pl$lo)) {
     # A DVH maximum lies somewhere in its top bin, and a DVH mean between the volume-weighted lower and
     # upper bin edges: [lo, hi]. The status is definite only when both bounds give the same answer, and
     # the margin is the interval [limit - q(hi), limit - q(lo)] (review P1.4, 2026-12-16).
     base$planned_lo <- pl$lo; base$planned_hi <- pl$hi
-    base$margin_lo <- lim - q(pl$hi); base$margin_hi <- lim - q(pl$lo); base$margin_gy <- NA_real_
+    base$margin_lo <- tidy(lim - q(pl$hi)); base$margin_hi <- tidy(lim - q(pl$lo)); base$margin_gy <- NA_real_
     if (mean_metric) {
       flags <- c(flags, sprintf(paste("mean from DVH bins lies between %.2f and %.2f Gy (bin midpoints give %.2f Gy);",
                                       "the status uses both bounds"), pl$lo, pl$hi, pl$phys))
@@ -599,8 +630,8 @@ oar_row <- function(lib, organ_key, input, m, d, library = "QUANTEC", ab = NULL,
       base$planned_max_lo <- pl$lo; base$planned_max_hi <- pl$hi
       flags <- c(flags, sprintf("maximum lies in the DVH bin %g-%g Gy; the status uses both bounds", pl$lo, pl$hi))
     }
-    base$status <- if (limit_met(q(pl$hi), lim, row$operator)) oar_status(q(pl$hi), lim, row$operator, basis)
-      else if (!limit_met(q(pl$lo), lim, row$operator)) oar_status(q(pl$lo), lim, row$operator, basis)
+    base$status <- if (cmp(pl$hi)$met) status_at(pl$hi)
+      else if (!cmp(pl$lo)$met) status_at(pl$lo)
       else "indeterminate at this DVH resolution"
   }
   base$protocol_band <- protocol_band(lib, organ_key, library, m, base$planned_lo, base$planned_hi)

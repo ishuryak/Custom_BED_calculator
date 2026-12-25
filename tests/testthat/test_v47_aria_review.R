@@ -211,7 +211,8 @@ test_that("P1.4: a narrow mean interval that straddles the limit is indeterminat
   above <- oar_row(lib, "parotid", dvh_in(c(0, 30, 40), c(100, 100, 0)), 20, 2.75, "HYHOPE")
   expect_match(above$status, "^exceeds")
   eq <- oar_row(lib, "parotid", list(mode = "gy", value = 23), 20, 2.75, "HYHOPE")   # strict <: equality fails
-  expect_match(eq$status, "^exceeds")
+  expect_match(eq$status, "^does not meet the source limit \\(equal to it")   # worded so since 4.8.1 (audit item 2.2)
+  expect_identical(status_class(eq$status), "exceeds")
 })
 
 test_that("P1.4: an indeterminate maximum gets a margin interval, and an unresolved ordering names no binding organ", {
