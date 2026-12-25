@@ -562,7 +562,14 @@ uncertain_search <- function(ref, di, dd, tx, limits, threshold = 0, rule = "min
     stop("The search calendar (", calendar_text(cand_cal), ") differs from the calendar carried by the toxicity draws (",
          calendar_text(candidate_calendar(tx_cal)), "). Give one candidate calendar.", call. = FALSE)
   g <- regimen_grid(ref, m_range, d_step, d_max, min_days_saved, calendar)
-  if (nrow(g) == 0) return(structure(data.frame(), reason = "empty_grid"))
+  if (nrow(g) == 0) {
+    # An executed search with no grid is a result, with its reason and the settings to replay it (audit of
+    # 2026-12-24, item 5.2): a typed frame with no rows, never NULL.
+    n_dose <- nrow(regimen_grid(ref, m_range, d_step, d_max, -Inf, calendar))
+    best <- empty_search_frame()
+    return(structure(best, grid = best, rule = rule, reason = if (n_dose == 0) "empty_dose_range" else "no_shorter_regimen",
+                     counts = search_counts(best, 0L, n_dose)))
+  }
   parts <- lapply(split(seq_len(nrow(g)), ceiling(seq_len(nrow(g)) / chunk)), function(ix) {
     r <- g[ix, , drop = FALSE]
     # Each chunk carries the calendar the grid's overall times were built on (audit of 2026-12-24, item
@@ -578,7 +585,13 @@ uncertain_search <- function(ref, di, dd, tx, limits, threshold = 0, rule = "min
   s <- do.call(rbind, parts)
   rownames(s) <- NULL
   s$score <- if (rule == "min_q10") s$min_q10 else s$share_joint
-  s$eligible <- !is.na(s$share_tox) & s$share_tox >= tox_share_min - 1e-12 & is.finite(s$score)
+  # Two separate questions (audit item 5.2). meets_toxicity: the required share of draws is within every
+  # limit. rankable: the ranking score exists; for the joint-share rule at least one draw must be
+  # evaluable under both tumor models, since a score of 0 with nothing evaluable is not "0 of 4,000".
+  # A dose is listed only when both hold; a search where doses meet toxicity and none can be ranked says so.
+  s$meets_toxicity <- !is.na(s$share_tox) & s$share_tox >= tox_share_min - 1e-12
+  s$rankable <- is.finite(s$score) & (rule != "share_joint" | s$n_valid_both > 0)
+  s$eligible <- s$meets_toxicity & s$rankable
   sup <- tumor_data_support()
   s$outside_data <- outside_tumor_dose(s$d, sup)
   s$outside_time <- outside_tumor_time(s$T, sup)
@@ -589,8 +602,51 @@ uncertain_search <- function(ref, di, dd, tx, limits, threshold = 0, rule = "min
   rownames(best) <- NULL
   attr(best, "grid") <- s
   attr(best, "rule") <- rule
-  if (nrow(best) == 0) attr(best, "reason") <- if (all(is.na(s$share_tox))) "early_baseline_unavailable" else "no_eligible_regimen"
+  attr(best, "counts") <- search_counts(s, nrow(best), length(unique(s$d)) * length(m_range))
+  if (nrow(best) == 0) attr(best, "reason") <- if (all(is.na(s$share_tox))) "early_baseline_unavailable" else
+    if (!any(s$meets_toxicity)) "no_toxicity_pass" else "toxicity_pass_not_rankable"
   best
+}
+
+# Columns of a search grid, so an executed search with no row still has a typed result.
+SEARCH_COLUMNS <- list(
+  integer = c("m", "n_draws"),
+  numeric = c("n_invalid_di", "n_invalid_dd", "n_valid_both", "n_invalid_early", "d", "T", "di_q025", "di_q10", "di_median", "di_q90", "di_q975", "dd_q025", "dd_q10", "dd_median", "dd_q90", "dd_q975",
+              "min_q10", "share_di", "share_dd", "share_both", "share_tox", "share_joint", "share_joint_di", "share_joint_dd",
+              "share_joint_both", "score"),
+  character = "tox_status",
+  logical = c("meets_toxicity", "rankable", "eligible", "outside_data", "outside_time"))
+SEARCH_COLUMN_ORDER <- c("m", "d", "T", "n_draws", "di_q025", "di_q10", "di_median", "di_q90", "di_q975", "dd_q025", "dd_q10",
+  "dd_median", "dd_q90", "dd_q975", "min_q10", "share_di", "share_dd", "share_both", "n_invalid_di", "n_invalid_dd", "n_valid_both",
+  "share_tox", "share_joint", "share_joint_di", "share_joint_dd", "share_joint_both", "n_invalid_early", "tox_status", "score",
+  "meets_toxicity", "rankable", "eligible", "outside_data", "outside_time")
+empty_search_frame <- function() {
+  cols <- unlist(lapply(names(SEARCH_COLUMNS), function(type) setNames(rep(list(vector(type, 0)), length(SEARCH_COLUMNS[[type]])), SEARCH_COLUMNS[[type]])),
+                 recursive = FALSE)
+  as.data.frame(cols[SEARCH_COLUMN_ORDER], stringsAsFactors = FALSE)
+}
+
+# What happened to the grid, filter by filter (audit item 5.2). Every message, file and replay reads these.
+search_counts <- function(grid, listed, n_before_days) list(
+  doses_and_fractions_in_range = as.integer(n_before_days), grid_rows = nrow(grid),
+  early_limit_evaluable = sum(!is.na(grid$share_tox)), meets_toxicity = sum(grid$meets_toxicity),
+  tumor_evaluable = sum(grid$n_valid_both > 0), rankable = sum(grid$rankable),
+  meets_toxicity_and_rankable = sum(grid$eligible), listed = as.integer(listed),
+  outside_tumor_data = sum(grid$outside_data | grid$outside_time))
+
+# The reason a search listed nothing, in words, from its counts (NULL when it listed something).
+search_reason_text <- function(reason, counts) {
+  if (is.null(reason)) return(NULL)
+  n <- counts
+  switch(reason,
+    empty_dose_range = "No dose per fraction lies between the comparison's dose per fraction and the highest dose searched, so nothing was evaluated.",
+    no_shorter_regimen = sprintf("None of the %d dose and fraction combinations in range saves the required number of days on the candidate calendar, so nothing was evaluated.", n$doses_and_fractions_in_range),
+    early_baseline_unavailable = sprintf("The early limit's baseline could not be evaluated, so the toxicity share of the %d doses in the grid is not available.", n$grid_rows),
+    no_toxicity_pass = sprintf("All %d doses in the grid were evaluated on all draws, and none reaches the required share of draws within every toxicity limit.", n$grid_rows),
+    toxicity_pass_not_rankable = sprintf(paste("%d of the %d doses in the grid meet the toxicity requirement, but none can be ranked: the ranking score needs tumor",
+      "differences that are evaluable (a tumor BED is not positive in too many draws, or in all of them). This is not a toxicity failure.",
+      "%d doses have at least one draw evaluable under both tumor models."), n$meets_toxicity, n$grid_rows, n$tumor_evaluable),
+    paste("No dose was listed:", reason))
 }
 
 # The listed regimen's neighbors on the dose grid (one step either side).
@@ -614,7 +670,11 @@ run_uncertainty_search <- function(ref, di, dd, tx, limits, threshold = 0, rule 
                           m_range = m_range, d_step = d_step, d_max = d_max, min_days_saved = min_days_saved,
                           calendar = calendar, tox_share_min = tox_share_min, oar_fun = oar_fun, progress = progress)
   grid <- attr(res, "grid")
-  if (is.null(grid) || nrow(res) == 0) return(list(res = res, full = NULL, method = SEARCH_METHOD))
+  if (nrow(res) == 0) {                         # executed, nothing listed: a typed result with no rows
+    full <- cbind(empty_search_frame(), role = character(), listed = logical(), stringsAsFactors = FALSE)
+    res$near_tie <- logical()
+    return(list(res = res, full = full, method = SEARCH_METHOD, reason = attr(res, "reason"), counts = attr(res, "counts")))
+  }
   rows <- list()
   for (i in seq_len(nrow(res))) {
     same_m <- grid[grid$m == res$m[i], , drop = FALSE]
@@ -630,5 +690,5 @@ run_uncertainty_search <- function(ref, di, dd, tx, limits, threshold = 0, rule 
   full$listed <- full$role == "listed"
   res$near_tie <- vapply(res$m, function(m) any(full$m == m & full$role == "near_tie"), logical(1))
   attr(res, "grid") <- grid; attr(res, "rule") <- rule
-  list(res = res, full = full, method = SEARCH_METHOD)
+  list(res = res, full = full, method = SEARCH_METHOD, reason = NULL, counts = attr(res, "counts"))
 }

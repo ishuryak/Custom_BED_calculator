@@ -267,7 +267,7 @@ unc_server <- function(id, settings, oar_policy) {
                                       min_days_saved = s$min_days, calendar = s$calendar,
                                       tox_share_min = input$tox_share / 100, oar_fun = oar_fun(),
                                       progress = function(f) setProgress(f))
-        result(list(res = out$res, full = out$full, reason = attr(out$res, "reason"), settings = s, rule = input$rule,
+        result(list(res = out$res, full = out$full, reason = out$reason, counts = out$counts, settings = s, rule = input$rule,
                     tox_share = input$tox_share, key = run_key(s, input$rule, input$tox_share)))
       })
     })
@@ -276,11 +276,12 @@ unc_server <- function(id, settings, oar_policy) {
         "The settings changed after the search, so its results are not shown or exported. Run the search again."))
       r <- valid_result()
       if (is.null(r)) return(helpText("Press 'Run the search' to start. Every dose is evaluated on all draws; a wide grid can take a minute or more."))
+      # The reason comes from the search's own counts, filter by filter (audit of 2026-12-24, item 5.2).
+      outside <- if (isTRUE(r$counts$outside_tumor_data > 0))
+        sprintf(" %d of the %d doses evaluated lie outside the dose per fraction or overall time of the tumor data.", r$counts$outside_tumor_data, r$counts$grid_rows) else ""
       if (nrow(r$res) == 0)
-        return(div(class = "alert alert-info",
-                   if (identical(r$reason, "empty_grid")) "The grid is empty: no dose and fraction number in the chosen ranges is short enough." else
-                   if (identical(r$reason, "early_baseline_unavailable")) "The early limit's baseline could not be evaluated, so no dose was assessed." else
-                     "No dose in this grid reaches the required share of draws within every toxicity limit. Every dose was evaluated on all draws."))
+        return(div(class = "alert alert-info", tags$strong("The search ran and listed no dose. "), search_reason_text(r$reason, r$counts), outside,
+                   " The download records this search and its result."))
       ties <- r$res[r$res$near_tie, , drop = FALSE]
       helpText(sprintf(paste("Each listed row is the best-ranked dose for its fraction count among doses meeting the selected",
                              "modeled toxicity-share requirement (%g%% of draws); the tumor criterion may fail. %d fraction counts are listed.",
@@ -291,7 +292,7 @@ unc_server <- function(id, settings, oar_policy) {
                                                paste(sprintf("%d fractions", ties$m), collapse = ", ")) else ""))
     })
     output$search_table <- renderTable({
-      r <- valid_result(); req(r, !is.null(r$full))
+      r <- valid_result(); req(r, nrow(r$full) > 0)
       f <- r$full
       f <- f[order(f$m, f$d), ]
       req_share <- r$tox_share / 100
@@ -332,7 +333,8 @@ unc_server <- function(id, settings, oar_policy) {
                                    display = list(tumor_criterion = input$tumor_crit, control_baseline = tcp0))
         d <- draws()
         cc <- if (is.null(tcp0)) NULL else conditional_control(one()$td, d$di$alpha, d$dd$alpha, tcp0, s$threshold)
-        write_uncertainty_zip(file, sc, one()$sum, if (is.null(r)) NULL else r$full, control = cc)
+        write_uncertainty_zip(file, sc, one()$sum, if (is.null(r)) NULL else r$full, control = cc,
+                              search_result = if (is.null(r)) NULL else list(reason = r$reason, counts = r$counts))
       }, contentType = "application/zip")
   })
 }

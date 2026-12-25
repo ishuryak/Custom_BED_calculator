@@ -106,10 +106,9 @@ main_readme <- function(sc, id) {
     if (identical(sc$support$status, "available")) "Refit support: computed from the draws named in scenario.json." else
       paste("Refit support: NOT AVAILABLE in this export:", sc$support$reason),
     "",
-    "To rerun in R from the app folder (refused if a version, input or draws file differs):",
-    "  for (f in c('bed_models','schedule','uncertainty','oar','export','v4_home','v4_export')) source(sprintf('R/%s.R', f))",
+    RERUN_SOURCE_LINES,
     "  sc <- jsonlite::fromJSON('scenario.json', simplifyVector = TRUE); r <- main_rerun(sc)",
-    "  r$points and r$summary match points.csv and summary.csv.",
+    "  r$points and r$summary match points.csv and summary.csv. Refused if a version, input or draws file differs.",
     "",
     "Model outputs for trial design and hypothesis generation, not treatment recommendations.")
 }

@@ -216,6 +216,36 @@ scenario_id <- function(sc) {
 
 # --- strict replay -----------------------------------------------------------
 
+# A saved file is replayed only if its recorded ID is the ID of its contents (audit of 2026-12-24, item
+# 5.4). Without this, a file whose candidate week, threshold or displayed criterion had been edited was
+# recomputed under the original ID. The ID is a short content hash: it detects a changed file, not who
+# changed it. Reading a file with jsonlite turns an array of one value into a single value, so the one
+# array-typed field the writer emits (skip_days) is restored before the ID is recomputed; without that an
+# untouched file with one skipped day would be refused.
+id_normal <- function(x) {
+  if (!is.list(x) || is.data.frame(x)) return(x)
+  for (k in seq_along(x)) {
+    if (identical(names(x)[k], "skip_days")) x[[k]] <- as.list(unlist(x[[k]])) else
+      if (!is.null(x[[k]])) x[[k]] <- id_normal(x[[k]])
+  }
+  x
+}
+# from_file: the object came from an exported file (it has an export time), so it must have an ID.
+check_recorded_id <- function(sc, id_fun, exact = TRUE, from_file = !is.null(sc$exported_at)) {
+  if (!exact) return(invisible(NULL))
+  rec <- sc$scenario_id
+  how <- paste(" To run changed settings on purpose, as a new analysis with its own ID, call the rerun function with exact = FALSE;",
+               "its result is then not a replay of the exported one.")
+  if (is.null(rec) || length(rec) != 1 || !nzchar(as.character(rec))) {
+    if (from_file) replay_fail("it has no scenario ID, so it cannot be checked against its contents. Exact replay needs the file as exported.", how)
+    return(invisible(NULL))
+  }
+  now <- id_fun(id_normal(sc))
+  if (!identical(as.character(rec), now))
+    replay_fail("its recorded ID (", rec, ") is not the ID of its contents (", now, "), so a field that determines the result was changed after export.", how)
+  invisible(now)
+}
+
 replay_fail <- function(...) stop("Cannot rerun this scenario: ", ..., call. = FALSE)
 
 check_num <- function(x, name, lo = -Inf, hi = Inf, integer = FALSE) {
@@ -367,7 +397,7 @@ check_agreement <- function(sc, p, args) {
 # Strict validation of a scenario read back with jsonlite::fromJSON(). Only
 # files of this calculator's schema, equation and selection versions are
 # accepted; an older file must go through migrate_scenario() first.
-validate_scenario <- function(sc) {
+validate_scenario <- function(sc, exact = TRUE) {
   schema <- as.character(sc$schema_version)
   if (length(schema) != 1 || !schema %in% MIGRATABLE_SCHEMAS)
     replay_fail("unsupported schema version '", paste(schema, collapse = ","), "'.")
@@ -387,6 +417,7 @@ validate_scenario <- function(sc) {
   analysis <- check_choice(sc$analysis, "analysis", c("candidate", "agreement"))
   v <- check_inputs(sc)
   agree <- if (analysis == "agreement") check_agreement(sc, v$p, v$args) else NULL
+  if (is.null(sc$migration)) check_recorded_id(sc, scenario_id, exact)   # a migrated file is a declared reanalysis
   list(analysis = analysis, p = v$p, ref = v$ref, anchor = v$anchor, args = v$args, agreement = agree,
        migration = sc$migration)
 }
@@ -448,8 +479,10 @@ migrate_scenario <- function(sc) {
 
 # Rerun the analysis of a scenario read back with jsonlite::fromJSON(). Strict:
 # files of other versions are refused (see migrate_scenario()).
-rerun_scenario <- function(sc) {
-  v <- validate_scenario(sc)
+# exact = FALSE reruns settings changed on purpose as a NEW analysis: the recorded ID is not checked, and
+# the result names both IDs (attribute "reanalysis"), so it cannot pass for a replay of the export.
+rerun_scenario <- function(sc, exact = TRUE) {
+  v <- validate_scenario(sc, exact)
   out <- if (v$analysis == "agreement") {
     args <- v$args
     args$min_gain <- NULL; args$criterion <- NULL; args$rank_by <- NULL
@@ -459,8 +492,18 @@ rerun_scenario <- function(sc) {
     do.call(suggest_regimens, c(list(p = v$p, ref = v$ref, anchor = v$anchor), v$args))
   }
   if (!is.null(v$migration)) attr(out, "migration") <- v$migration
+  if (!exact) attr(out, "reanalysis") <- list(recorded_id = sc$scenario_id, id = scenario_id(id_normal(sc)),
+                                              note = "not a replay: the settings were rerun as given, under the new ID")
   out
 }
+
+# The lines every file's instructions use to load the calculator (audit of 2026-12-24, item 5.3). The
+# candidate and agreement instructions omitted R/uncertainty.R, which holds the trial-count fit's loader,
+# so a file made with that fit could not be rerun from its own instructions.
+RERUN_SOURCE_LINES <- c(
+  "To rerun in R, start R in the app folder (the one that holds app.R), with the packages jsonlite, digest and zip installed:",
+  "  for (f in c('bed_models', 'schedule', 'uncertainty', 'oar', 'export', 'v4_home', 'v4_export'))",
+  "    source(sprintf('R/%s.R', f), encoding = 'UTF-8')")
 
 export_readme <- function(sc, id) {
   agree <- identical(sc$analysis, "agreement")
@@ -491,15 +534,22 @@ export_readme <- function(sc, id) {
     "  option, the boundary minus the cell-kill BED),",
     "qual_di / qual_dd whether that model credits the regimen,",
     "beyond_precedent d above 3.1 Gy, the largest fraction size among the app's benchmark regimens.",
-    "Empty cells (NA) mean 'not available', never zero. A difference against a comparison or",
-    "candidate BED that is not positive is NA. If no regimen qualified, scenario.json gives the",
-    "reason under result$empty_reason (no value means the limits excluded every regimen).",
+    "Empty cells (NA) mean 'not available', never zero. A negative difference is a valid value.",
+    "A tumor difference is not available under a model when the comparison's or the candidate's tumor BED",
+    "is not positive under that model (or DD is unavailable). The early value is treated by model: under",
+    "Fowler's model an early BED must be positive to be used; under the trial-count fit it is a signed",
+    "exposure relative to a reference, so a negative value is valid. If no regimen qualified, scenario.json",
+    "gives the reason under result$empty_reason (no value means the search ran and the limits excluded every regimen).",
     "",
-    "To rerun in R from the app folder (refused if the versions, hinge or clocks differ):",
-    "  source('R/bed_models.R'); source('R/schedule.R'); source('R/oar.R'); source('R/export.R')",
+    RERUN_SOURCE_LINES,
     "  sc <- jsonlite::fromJSON('scenario.json', simplifyVector = TRUE); rerun_scenario(sc)",
-    "A file from an older version is refused by rerun_scenario(). rerun_scenario(migrate_scenario(sc))",
-    "reanalyzes it with the current rules and records the original versions; results may differ.",
+    "Replace 'scenario.json' with the path to the extracted file. The replay is refused if a version, the hinge,",
+    "a clock, the installed early-toxicity fit or the organ library differs, or if the file's ID is not the ID of",
+    "its contents (a field that determines the result was changed after export).",
+    "rerun_scenario(sc, exact = FALSE) runs changed settings on purpose as a new analysis and names both IDs.",
+    "A candidate or agreement file of an earlier selection or equation version is refused by rerun_scenario();",
+    "rerun_scenario(migrate_scenario(sc)) reanalyzes it with the current rules and records the original versions,",
+    "and its results may differ. Uncertainty and main-list files have no migration: run them again in the app.",
     "",
     "Model outputs for hypothesis generation, not treatment recommendations.")
 }
@@ -579,7 +629,7 @@ uncertainty_scenario <- function(s, variant, tox_source, search = NULL, oar = NU
                       m_range = s$m_range, d_step = s$d_step, d_max = s$d_max,
                       min_days_saved = s$min_days, candidate_calendar = candidate_calendar(s$calendar),
                       method = SEARCH_METHOD, n_draws = man$files[[f[["di"]]]]$n_draws,
-                      tie_rule = "higher score, then the lower dose per fraction",
+                      tie_rule = UNC_TIE_RULE,
                       near_tie = as.list(NEAR_TIE),
                       scope = "exact for this grid and these draws; every grid row is evaluated on all draws")
   }
@@ -587,9 +637,14 @@ uncertainty_scenario <- function(s, variant, tox_source, search = NULL, oar = NU
     sc$display <- list(tumor_criterion = display$tumor_criterion, control_baseline_percent = display$control_baseline,
                        joint_share_field = paste0("share_joint_", display$tumor_criterion),
                        note = "share_joint is the both-models joint share; the search always requires both models")
-  sc$scenario_id <- substr(digest::digest(enc2utf8(as.character(scenario_json(canonicalize(sc), FALSE))),
-                                          algo = "sha256", serialize = FALSE), 1, 12)
+  sc$scenario_id <- uncertainty_id(sc)
   sc
+}
+# The ID of an uncertainty scenario: every field except the ID itself and the recorded outcome.
+UNC_TIE_RULE <- "higher score, then the lower dose per fraction"
+uncertainty_id <- function(sc) {
+  sc$scenario_id <- NULL; sc$result <- NULL
+  substr(digest::digest(enc2utf8(as.character(scenario_json(canonicalize(sc), FALSE))), algo = "sha256", serialize = FALSE), 1, 12)
 }
 
 # Replay may use the organ constraint library only if it is byte for byte the one the search used
@@ -632,7 +687,7 @@ prior_use <- function(tox_source) {
     setNames(as.list(rep("used: drawn from this prior, independently of the early and tumor draws", 3)), other))
 }
 
-validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
+validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR, exact = TRUE) {
   if (!identical(sc$analysis, "uncertainty")) replay_fail("not an uncertainty analysis.")
   uv <- as.character(sc$uncertainty_version)
   if (identical(uv, "3.0"))
@@ -736,6 +791,12 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
                 skip_days = integer())
     if (length(unlist(cc$skip_days)) > 0) replay_fail("candidate calendars have no skipped days.")
     if (!identical(as.character(s$method), SEARCH_METHOD)) replay_fail("the recorded search method is not '", SEARCH_METHOD, "'.")
+    # Derived fields must state what this calculator does, whatever the ID says (audit item 5.4).
+    if (!same_num(s$n_draws, nrow(di))) replay_fail("the search records ", paste(s$n_draws, collapse = ","), " draws; the draws files hold ", nrow(di), ".")
+    if (!identical(as.character(s$tie_rule), UNC_TIE_RULE)) replay_fail("the recorded tie rule is not this calculator's ('", UNC_TIE_RULE, "').")
+    nt <- s$near_tie
+    if (!is.list(nt) || !setequal(names(nt), names(NEAR_TIE)) || !all(vapply(names(NEAR_TIE), function(k) same_num(nt[[k]], NEAR_TIE[[k]]), logical(1))))
+      replay_fail("the recorded near-tie distances are not this calculator's (", paste(names(NEAR_TIE), NEAR_TIE, collapse = ", "), ").")
     search <- list(rule = check_choice(s$rule, "search rule", SELECTION_RULES),
                    tox_share_min = check_num(s$tox_share_min, "search tox_share_min", 0.5, 1),
                    m_range = as.integer(mr), d_step = check_num(s$d_step, "search d_step", 1e-3, 30),
@@ -751,10 +812,14 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
   if (fitted_early) attr(tx, "calendar") <- pe$calendar_e
   oar_fun <- if (is.null(oar)) NULL else oar_draw_checker(load_constraints(), oar$percents, oar$library)
   display <- NULL
+  if (!is.null(sc$display) && !identical(as.character(sc$display$joint_share_field), paste0("share_joint_", sc$display$tumor_criterion)))
+    replay_fail("the displayed criterion ('", paste(sc$display$tumor_criterion, collapse = ","), "') and the joint-share field it names ('",
+                paste(sc$display$joint_share_field, collapse = ","), "') do not agree.")
   if (!is.null(sc$display))
     display <- list(tumor_criterion = check_choice(sc$display$tumor_criterion, "displayed tumor criterion", c("di", "dd", "both")),
                     control_baseline = if (is.null(sc$display$control_baseline_percent) || length(sc$display$control_baseline_percent) == 0) NULL else
                       check_num(sc$display$control_baseline_percent, "control baseline", 1, 99))
+  check_recorded_id(sc, uncertainty_id, exact, from_file = TRUE)
   list(reg = reg, ref = ref, threshold = threshold, limits = lim, di = di, dd = dd, tx = tx,
        oar_fun = oar_fun, search = search, display = display)
 }
@@ -763,9 +828,10 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
 # part "summary": the evaluated-regimen summary (evaluated_regimen_summary.csv);
 # part "search": the search with neighbors (search_with_neighbors.csv).
 # Strict: every recorded assumption must match this calculator.
-rerun_uncertainty <- function(sc, part = c("summary", "search", "control"), draws_dir = DRAWS_DIR) {
+# exact = FALSE: settings changed on purpose, run as a new analysis (the recorded ID is not checked).
+rerun_uncertainty <- function(sc, part = c("summary", "search", "control"), draws_dir = DRAWS_DIR, exact = TRUE) {
   part <- match.arg(part)
-  v <- validate_uncertainty_scenario(sc, draws_dir)
+  v <- validate_uncertainty_scenario(sc, draws_dir, exact)
   if (part == "control") {
     if (is.null(v$display) || is.null(v$display$control_baseline)) replay_fail("this file records no control baseline for the comparison.")
     regs <- data.frame(m = v$reg$m, d = v$reg$d, T = v$reg$T)
@@ -780,9 +846,13 @@ rerun_uncertainty <- function(sc, part = c("summary", "search", "control"), draw
   }
   if (is.null(v$search)) replay_fail("this file records no search (none was run with these settings).")
   s <- v$search
-  run_uncertainty_search(v$ref, v$di, v$dd, v$tx, v$limits, v$threshold, s$rule, m_range = s$m_range,
-                         d_step = s$d_step, d_max = s$d_max, min_days_saved = s$min_days_saved,
-                         calendar = s$calendar, tox_share_min = s$tox_share_min, oar_fun = v$oar_fun)$full
+  out <- run_uncertainty_search(v$ref, v$di, v$dd, v$tx, v$limits, v$threshold, s$rule, m_range = s$m_range,
+                                d_step = s$d_step, d_max = s$d_max, min_days_saved = s$min_days_saved,
+                                calendar = s$calendar, tox_share_min = s$tox_share_min, oar_fun = v$oar_fun)
+  # An executed search that listed nothing replays as a typed frame with no rows, with its reason and
+  # counts (audit of 2026-12-24, item 5.2); it used to replay as NULL, which a reader took for "never run".
+  if (exact) check_search_result(sc$result$search, out)
+  structure(out$full, reason = out$reason, counts = out$counts)
 }
 
 # The joint share of the criterion the page showed, beside the three recorded ones.
@@ -793,7 +863,22 @@ add_display <- function(summary, display) {
   summary
 }
 
-write_uncertainty_zip <- function(file, sc, summary, search_full = NULL, control = NULL) {
+# The recorded outcome of a search must be the one the replay computes.
+check_search_result <- function(rec, out) {
+  if (is.null(rec)) return(invisible(TRUE))
+  now <- search_result_block(out$full, out$reason, out$counts)
+  if (!identical(as.character(rec$status), now$status) || !identical(as.character(unlist(rec$reason)), as.character(now$reason)))
+    replay_fail("the file records a search that ", rec$status, " (", paste(unlist(rec$reason), collapse = ""), "), but the replay ", now$status,
+                if (is.null(now$reason)) "" else paste0(" (", now$reason, ")"), ".")
+  for (k in names(now$counts)) if (!same_num(as.numeric(rec$counts[[k]]), now$counts[[k]]))
+    replay_fail("the file's search count '", k, "' (", paste(rec$counts[[k]], collapse = ","), ") differs from the replay's (", now$counts[[k]], ").")
+  invisible(TRUE)
+}
+search_result_block <- function(full, reason, counts)
+  list(status = if (sum(full$role == "listed") > 0) "listed doses" else "listed no dose", reason = reason, counts = counts,
+       reason_text = search_reason_text(reason, counts))
+
+write_uncertainty_zip <- function(file, sc, summary, search_full = NULL, control = NULL, search_result = NULL) {
   # An analysis whose toxicity part could not be evaluated is not packaged as a replayable result
   # (review of 2026-12-23, item 2.1): the replay would refuse the same file.
   if (!is.null(summary$tox_status) && any(summary$tox_status != "evaluated"))
@@ -803,6 +888,11 @@ write_uncertainty_zip <- function(file, sc, summary, search_full = NULL, control
     list(tumor_criterion = sc$display$tumor_criterion, control_baseline = sc$display$control_baseline_percent))
   dir <- tempfile("bedunc"); dir.create(dir)
   on.exit(unlink(dir, recursive = TRUE))
+  # Whether a search was run is read from the scenario, never from the number of rows (audit item 5.2).
+  if (is.null(sc$search) != is.null(search_full)) stop("The search settings and the search result do not belong together; nothing was exported.", call. = FALSE)
+  if (!is.null(search_full))
+    sc$result <- list(search = search_result_block(search_full, search_result$reason, search_result$counts))
+  empty_search <- !is.null(search_full) && nrow(search_full) == 0
   writeLines(scenario_json(sc), file.path(dir, "scenario.json"), useBytes = TRUE)
   utils::write.csv(summary, file.path(dir, "evaluated_regimen_summary.csv"), row.names = FALSE)
   if (!is.null(search_full)) utils::write.csv(search_full, file.path(dir, "search_with_neighbors.csv"), row.names = FALSE)
@@ -819,9 +909,13 @@ write_uncertainty_zip <- function(file, sc, summary, search_full = NULL, control
                if (is.null(search_full)) "No search is included: none was run with exactly these settings." else
                  "search_with_neighbors.csv: role is listed, near_tie (an eligible dose scoring within the stated near-tie distance) or neighbor.",
                if (!is.null(search_full)) "The search evaluates every grid row on all draws. It is exact for this grid and these draws, not beyond them.",
-               "Rerun in R from the app folder (refused if any recorded version or assumption differs):",
-               "  source('R/bed_models.R'); source('R/schedule.R'); source('R/uncertainty.R'); source('R/oar.R'); source('R/export.R')",
-               "  sc <- jsonlite::fromJSON('scenario.json')",
+               if (!is.null(search_full)) "meets_toxicity: the required share of draws is within every limit. rankable: the ranking score exists. A dose is listed only with both.",
+               if (empty_search) paste("The search ran and listed no dose, so search_with_neighbors.csv has a header and no rows.", sc$result$search$reason_text),
+               if (!is.null(search_full)) "scenario.json, result$search: what the search did to the grid, filter by filter (counts), and why nothing was listed, if so.",
+               RERUN_SOURCE_LINES,
+               "  sc <- jsonlite::fromJSON('scenario.json')       # the path to the extracted file",
+               "The replay is refused if any recorded version or assumption differs, or if the file's ID is not the ID of its",
+               "contents. rerun_uncertainty(sc, exact = FALSE) runs changed settings on purpose as a new analysis.",
                "  rerun_uncertainty(sc)                   # evaluated_regimen_summary.csv",
                if (!is.null(search_full)) "  rerun_uncertainty(sc, part = 'search')  # search_with_neighbors.csv",
                if (!is.null(control)) "  rerun_uncertainty(sc, part = 'control') # conditional_control.csv",

@@ -511,3 +511,189 @@ test_that("4.3 in the app: with the trial-count fit, unused Fowler fields and an
     expect_identical(nrow(home_points()), 69L)
   })
 })
+
+# --- 5.2: an unavailable ranking is not a toxicity failure; an executed empty search is a result ---------
+
+hyp <- list(early = list(mode = "hypno", tol = 0), late = list(mode = "hypno", tol = 0))
+ref55 <- list(early = list(mode = "reference", tol = 5), late = list(mode = "reference", tol = 5))
+
+test_that("5.2 engine: doses that meet toxicity and cannot be ranked are reported as that, with counts", in_app({
+  tx <- toxicity_draws(nrow(di))
+  out <- run_uncertainty_search(list(m = 20, d = 2, T = 70), di, dd, tx, hyp, -5, "min_q10", m_range = 15:16, d_step = .05,
+                                d_max = 2.5, min_days_saved = 7, tox_share_min = .9)
+  g <- attr(out$res, "grid")
+  expect_identical(nrow(out$res), 0L)
+  expect_identical(out$reason, "toxicity_pass_not_rankable")         # was "no_eligible_regimen": "no dose reaches the toxicity requirement"
+  expect_identical(nrow(g), 20L)
+  expect_true(all(g$share_tox == 1) && all(g$meets_toxicity) && !any(g$rankable))
+  expect_true(all(g$n_valid_both == 3436L) && all(g$n_invalid_di == 564L) && all(is.na(g$min_q10)))
+  expect_identical(out$counts[c("grid_rows", "meets_toxicity", "rankable", "listed")], list(grid_rows = 20L, meets_toxicity = 20L, rankable = 0L, listed = 0L))
+  expect_match(search_reason_text(out$reason, out$counts), "20 of the 20 doses in the grid meet the toxicity requirement, but none can be ranked")
+  expect_identical(names(g), SEARCH_COLUMN_ORDER)                     # the typed empty frame matches a real grid
+  expect_identical(names(out$full), c(SEARCH_COLUMN_ORDER, "role", "listed"))
+  expect_identical(vapply(g, class, ""), vapply(empty_search_frame(), class, ""))
+  # The full-ensemble 10th percentile of 4,000 values: 399 unevaluable keeps it, 400 loses it.
+  expect_identical(q_full_ensemble(c(rep(NA, 399), rep(1, 3601)), .10), 1)
+  expect_true(is.na(q_full_ensemble(c(rep(NA, 400), rep(1, 3600)), .10)))
+}))
+
+test_that("5.2 engine: a 'best' dose is withheld when no draw is evaluable; a true zero share is kept", in_app({
+  tx <- toxicity_draws(nrow(di))
+  far <- run_uncertainty_search(list(m = 35, d = 0.5, T = 100), di, dd, tx, hyp, -5, "share_joint", m_range = 25:26, d_step = .25,
+                                d_max = 2, min_days_saved = 7, tox_share_min = .9)
+  g <- attr(far$res, "grid")
+  expect_true(any(g$meets_toxicity) && all(g$n_valid_both == 0L))
+  expect_identical(nrow(far$res), 0L)                                 # was: "best" doses with a score of 0 and nothing evaluable
+  expect_identical(far$reason, "toxicity_pass_not_rankable")
+  expect_identical(far$counts$tumor_evaluable, 0L)
+  # Zero successes among evaluable draws is a valid score of 0 and is listed.
+  zero <- run_uncertainty_search(STD, di, dd, tx, ref55, 60, "share_joint", m_range = 30:30, d_step = .05, d_max = 2.1,
+                                 min_days_saved = 5, tox_share_min = .9)
+  expect_gt(nrow(zero$res), 0); expect_true(all(zero$res$score == 0) && all(zero$res$n_valid_both > 0))
+  # No dose can pass an early limit nothing meets: a toxicity failure, named as one.
+  none <- run_uncertainty_search(STD, di, dd, tx, list(early = list(mode = "reference", tol = 0), late = list(mode = "reference", tol = 0)),
+                                 -5, "min_q10", m_range = 20:20, d_step = .5, d_max = 5, min_days_saved = 7, tox_share_min = 1)
+  expect_identical(none$reason, "no_toxicity_pass"); expect_identical(none$counts$meets_toxicity, 0L)
+}))
+
+test_that("5.2 in the app: an executed search with no grid is exported and replayed as an executed search", {
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, modifyList(fowler_inputs, list(m_range = c(24, 25), d_max = 2.2, min_days = 25, `unc-tox_source` = "fixed",
+                                                              tol_early = 5, tol_late = 5, min_gain = -5, `unc-run` = 0)))
+    session$setInputs(`unc-run` = 1)
+    expect_match(text_of(output$`unc-search_msg`), "The search ran and listed no dose")
+    expect_match(text_of(output$`unc-search_msg`), "saves the required number of days")
+    td <- unzip_to(output$`unc-download`)
+    expect_true(file.exists(file.path(td, "search_with_neighbors.csv")))            # was absent: "No search is included"
+    readme <- paste(readLines(file.path(td, "README.txt")), collapse = " ")
+    expect_false(grepl("No search is included", readme)); expect_match(readme, "The search ran and listed no dose")
+    sc <- jsonlite::fromJSON(file.path(td, "scenario.json"))
+    expect_identical(sc$result$search$status, "listed no dose"); expect_identical(sc$result$search$reason, "no_shorter_regimen")
+    back <- rerun_uncertainty(sc, "search")
+    expect_s3_class(back, "data.frame"); expect_identical(nrow(back), 0L)           # was NULL
+    expect_identical(attr(back, "reason"), "no_shorter_regimen")
+    expect_identical(names(utils::read.csv(file.path(td, "search_with_neighbors.csv"))), names(back))
+    bad <- sc; bad$result$search$status <- "listed doses"
+    expect_error(rerun_uncertainty(bad, "search"), "records a search that listed doses")
+    # The populated control: seven days saved lists 2.20 Gy at both fraction numbers, with 2.15 Gy neighbors.
+    session$setInputs(min_days = 7)
+    expect_match(text_of(output$`unc-search_msg`), "settings changed after the search")
+    session$setInputs(`unc-run` = 2)
+    td <- unzip_to(output$`unc-download`)
+    csv <- utils::read.csv(file.path(td, "search_with_neighbors.csv"))
+    expect_equal(csv$d[csv$role == "listed"], c(2.2, 2.2)); expect_equal(sort(unique(csv$d[csv$role != "listed"])), 2.15)
+    sc <- jsonlite::fromJSON(file.path(td, "scenario.json"))
+    expect_identical(sc$result$search$status, "listed doses")
+    back <- rerun_uncertainty(sc, "search")
+    expect_equal(back[, c("m", "d", "share_tox", "score")], csv[, c("m", "d", "share_tox", "score")], ignore_attr = TRUE)
+    # A file with no search says so, and a search claim without a result is refused at export.
+    session$setInputs(min_days = 8)
+    td <- unzip_to(output$`unc-download`)
+    expect_false(file.exists(file.path(td, "search_with_neighbors.csv")))
+    expect_match(paste(readLines(file.path(td, "README.txt")), collapse = " "), "No search is included")
+  })
+})
+
+# --- 5.3: a download can be rerun from its own instructions, in a clean R process -----------------------
+
+# Runs the R lines of an extracted README (those indented by two spaces under "To rerun"), then `tail`, in
+# Rscript --vanilla from the app folder, with only the library path passed on. Never used on an archive
+# the test did not just write itself.
+clean_rerun <- function(td, tail) {
+  rd <- readLines(file.path(td, "README.txt"))
+  src <- rd[grepl("^  (for \\(f in|  source\\()", rd)]
+  expect_length(src, 2L)
+  js <- gsub("\\\\", "/", file.path(td, "scenario.json"))
+  script <- tempfile(fileext = ".R")
+  writeLines(c(src, sprintf("sc <- jsonlite::fromJSON('%s', simplifyVector = TRUE)", js), tail), script)
+  out <- withr::with_dir(app_abs, withr::with_envvar(c(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep)),
+    suppressWarnings(system2(file.path(R.home("bin"), "Rscript"), c("--vanilla", shQuote(script)), stdout = TRUE, stderr = TRUE))))
+  paste(out, collapse = "\n")
+}
+
+test_that("5.3: fitted candidate and agreement ZIPs rerun from their README alone and give the CSV's rows", {
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, modifyList(app_inputs, list(comparator = "hypno_control", m_range = c(1, 32), min_days = 1, agree_days = 1)))
+    for (dl in c("download", "download_agree")) {
+      td <- unzip_to(output[[dl]])
+      csv <- utils::read.csv(file.path(td, "results.csv"))
+      expect_identical(nrow(csv), 6L)
+      out <- clean_rerun(td, "r <- rerun_scenario(sc); cat('ROWS', paste(sprintf('%d:%.2f:%.6f', r$m, r$d, r$d_di), collapse = ' '), '\\n')")
+      expect_false(grepl("could not find function", out), label = dl)              # was: load_early_fit not found
+      expect_match(out, paste("ROWS", paste(sprintf("%d:%.2f:%.6f", csv$m, csv$d, csv$d_di), collapse = " ")), fixed = TRUE, label = dl)
+      readme <- paste(readLines(file.path(td, "README.txt")), collapse = " ")
+      expect_match(readme, "A negative difference is a valid value"); expect_match(readme, "signed exposure")
+      expect_false(grepl("candidate BED that is not positive is NA", readme))
+    }
+  })
+})
+
+# --- 5.4: a changed file is not replayed as the original analysis ---------------------------------------
+
+test_that("5.4: candidate and agreement files replay untouched, and refuse any changed field under the old ID", {
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, modifyList(app_inputs, list(fx_week = "6", m_range = c(1, 34))))
+    td <- unzip_to(output$download)
+    sc <- jsonlite::fromJSON(file.path(td, "scenario.json"))
+    expect_identical(nrow(rerun_scenario(sc)), 0L)                                 # the exported result: nothing listed
+    edit <- sc; edit$search$calendar$fx_per_week <- 5L
+    expect_error(rerun_scenario(edit), "is not the ID of its contents")            # was: silently returned 5 rows
+    re <- rerun_scenario(edit, exact = FALSE)                                      # the labeled reanalysis route
+    expect_identical(nrow(re), 5L)
+    expect_identical(attr(re, "reanalysis")$recorded_id, sc$scenario_id)
+    expect_false(identical(attr(re, "reanalysis")$id, sc$scenario_id))
+    for (f in list(function(x) { x$search$min_gain <- -9; x }, function(x) { x$comparison$T <- 46; x },
+                   function(x) { x$params$ab <- 9; x }, function(x) { x$search$tol_late <- 6; x },
+                   function(x) { x$early$calendar$fx_per_week <- 5L; x }))
+      expect_error(rerun_scenario(f(sc)), "Cannot rerun this scenario")
+    noid <- sc; noid$scenario_id <- NULL
+    expect_error(rerun_scenario(noid), "has no scenario ID")                       # deleting the ID is not a way round
+    ctx <- sc; ctx$context$note <- "a remark"; ctx$exported_at <- "later"
+    expect_identical(nrow(rerun_scenario(ctx)), 0L)                                # context is outside the identity, as documented
+    # Agreement, on the default calendar.
+    session$setInputs(fx_week = "5", agree_days = 7)
+    td <- unzip_to(output$download_agree)
+    ag <- jsonlite::fromJSON(file.path(td, "scenario.json"))
+    n <- nrow(rerun_scenario(ag)); expect_identical(n, nrow(utils::read.csv(file.path(td, "results.csv")))); expect_gt(n, 0)
+    e <- ag; e$agreement$margin <- 3; e$search$min_gain <- 3
+    expect_error(rerun_scenario(e), "margin_eqd2 does not match")                  # a derived field contradicts the edit
+    e <- ag; e$search$calendar$fx_per_week <- 6L
+    expect_error(rerun_scenario(e), "is not the ID of its contents")
+  })
+})
+
+test_that("5.4: uncertainty files replay untouched with 0, 1 and 2 skipped days, and refuse edits and impossible claims", {
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, modifyList(app_inputs, list(m_range = c(25, 26), d_max = 2.2, min_gain = -2, tol_early = 20, `unc-run` = 0)))
+    for (skip in c("", "2", "2, 9")) {
+      session$setInputs(skip_days = skip, auto_T = TRUE)
+      td <- unzip_to(output$`unc-download`)
+      sc <- jsonlite::fromJSON(file.path(td, "scenario.json"))
+      expect_length(unlist(sc$early$regimen_calendar$skip_days), length(parse_skip_days(skip)))
+      csv <- utils::read.csv(file.path(td, "evaluated_regimen_summary.csv"))
+      r <- rerun_uncertainty(sc, "summary")                                        # one skipped day reads back as a single value
+      expect_equal(r$share_joint_selected, csv$share_joint_selected, label = paste("skipped days:", skip))
+    }
+    session$setInputs(skip_days = "", `unc-run` = 1)
+    td <- unzip_to(output$`unc-download`)
+    sc <- jsonlite::fromJSON(file.path(td, "scenario.json"))
+    csv <- utils::read.csv(file.path(td, "search_with_neighbors.csv"))
+    expect_equal(rerun_uncertainty(sc, "search")$score, csv$score)
+    reid <- function(x) { x$scenario_id <- uncertainty_id(id_normal(x)); x }
+    expect_identical(reid(sc)$scenario_id, sc$scenario_id)
+    # An edited displayed criterion under the original ID (was accepted: 0.509 became 0.27475).
+    e <- sc; e$display$tumor_criterion <- "dd"; e$display$joint_share_field <- "share_joint_dd"
+    expect_error(rerun_uncertainty(e, "summary"), "is not the ID of its contents")
+    expect_equal(rerun_uncertainty(e, "summary", exact = FALSE)$selected_criterion, "dd")
+    for (f in list(function(x) { x$threshold <- -3; x }, function(x) { x$search$tox_share_min <- 0.8; x },
+                   function(x) { x$search$candidate_calendar$fx_per_week <- 6L; x }, function(x) { x$limits$early$tol <- 5; x }))
+      expect_error(rerun_uncertainty(f(sc), "search"), "Cannot rerun this scenario")
+    # Impossible claims are refused even when the ID is recomputed around them.
+    expect_error(rerun_uncertainty(reid({ x <- sc; x$search$n_draws <- 5L; x }), "search"), "records 5 draws")
+    expect_error(rerun_uncertainty(reid({ x <- sc; x$search$near_tie$min_q10 <- 20; x }), "search"), "near-tie distances")
+    expect_error(rerun_uncertainty(reid({ x <- sc; x$search$tie_rule <- "lower score first"; x }), "search"), "tie rule")
+    expect_error(rerun_uncertainty(reid({ x <- sc; x$display$joint_share_field <- "share_joint_dd"; x }), "summary"), "do not agree")
+    noid <- sc; noid$scenario_id <- NULL
+    expect_error(rerun_uncertainty(noid, "summary"), "has no scenario ID")
+  })
+})
