@@ -657,3 +657,18 @@ All tests are in `tests/testthat/test_v48_codex_review.R`. Each defect was first
 - The caution above the main list now uses the review's sentence on tumor evidence (T2), where it said that with concurrent chemotherapy "shortening treatment may gain less". Test: "the main list states where its tumor evidence comes from…" in the same file.
 - User guide rebuilt for 4.8.0: `docs/user_guide/HNSCC_BED_v4_user_guide.md`, with `_pre_2026_12_23.md`, `_clean_2026_12_23.docx`, `_tracked_2026_12_23.docx` (tracked changes by Igor Shuryak only: 29 insertions, 22 deletions), `_diff_2026_12_23.patch` and `.html`. No em dash and no literal `--` in either Word file.
 - Not run: the Python tests (no model code changed), a deployment, the live walkthrough.
+
+### 2026-12-25: research analysis of shortened schedules, revision after the external audit (local branch `shortened_schedules_2026_12_25`, not deployed)
+
+**What moves:** nothing in the calculator and no value already recorded. `tools/shortened_schedules/output/window.csv`, `schedules.csv` and `hypno.csv` gained columns, `contrasts.csv` lost the two rows `share_draws_ratio_above_1.30`, and four result files are new.
+
+| What was wrong | Proof it was real | Test (confirmed to fail without the change) | Verification |
+|---|---|---|---|
+| The share of samples in which a schedule preserves tumor effect was scored at the late-equivalent dose, also where the acute zone is lower | 20 fractions: scored at 58.88 Gy, while the 61 Gy10 dose is 58.28 Gy | `tests/python/test_shortened_schedules.py::test_window_is_scored_at_the_operative_cap` | `python3 -m pytest tests/python/test_shortened_schedules.py -q`: 22 passed, 2026-12-25 (8 passed at `fc43058`) |
+| Shares under each model were not paired | 60 Gy in 25 fractions: 53% and 13% separately, 471 of 4,000 paired rows (12%) under both | `::test_paired_counts_of_named_prescriptions` | same |
+| A tumor model ratio was compared with a noninferiority margin for a hazard ratio | `contrasts.csv` had rows `share_draws_ratio_above_1.30` | `::test_hypno_row_uses_the_trial_control_arm` | same |
+| The observed HYPNO mucositis odds ratio was missing | counts 190 of 373 and 208 of 380 give 0.86 (0.64 to 1.14) | `::test_observed_hypno_mucositis_odds_ratio` | same |
+| Damaged or unpaired posterior files were accepted | a file with one parent row changed loaded without error | `::test_damaged_or_unpaired_draws_are_refused` (five cases) | same |
+| Dependence on single trials was not measured | removal of any one of six trials reverses the sign for 60 Gy in 25 fractions | `::test_tumor_deletion_table`, `::test_acute_deletion_table` | `python3 tools/shortened_schedules/influence_tumor.py . OUT` reproduces `influence_tumor_likelihood.csv` |
+
+Stored outputs equal a fresh run: `::test_stored_outputs_equal_a_fresh_run`. Reasoning and what was not done: `docs/development/2026_12_25_shortened_schedules_analysis.md`, section "Revision after the external audit of 2026-12-25".

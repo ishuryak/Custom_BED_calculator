@@ -4,10 +4,17 @@
 Usage: python3 feasibility.py DRAWS_DIR OUT_DIR
   DRAWS_DIR holds tumor_di_primary.csv, tumor_dd_primary.csv, early_fit_draws.csv
   (the posterior samples shipped with the calculator). Writes to OUT_DIR:
-    schedules.csv   named schedules against 70 Gy / 35 fractions / 47 days
-    window.csv      15 to 35 once-daily fractions at 5 per week, total dose chosen to
-                    keep the late BED (alpha/beta 3 Gy) equal to the reference
+    schedules.csv   eight named schedules against 70 Gy / 35 fractions / 47 days
+    probes.csv      seven further prescriptions near the limits, same columns
+    window.csv      15 to 35 once-daily fractions at 5 per week: tumor-equivalent doses, the
+                    late-equivalent dose, both edges of the acute zone, and every endpoint
+                    scored at the operative upper dose U = min(late-equivalent, acute edge)
     hypno.csv       HYPNO test arm against its own control arm, three endpoints
+
+Shares of posterior samples: "di" and "dd" are marginal, "both" counts the same paired row
+passing under both tumor models (4 dose-dependent rows per fixed-onset sample). A share at a
+fixed dose differs from the share with a first crossing below that dose when the effective BED
+does not rise steadily with dose (dose-dependent model, about 2% of samples); both are written.
 
 Tumor: effective BED E = B - (R + gT)/alpha (functions in hypno_contrast.py).
 Acute, Fowler 2003: BED10 = D(1 + d/10) - (ln2 / (0.35 * 2.5)) * max(0, T_elapsed - 7),
@@ -24,7 +31,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hypno_contrast import eff_di, eff_dd  # noqa: E402
+from hypno_contrast import eff_di, eff_dd, load_tumor  # noqa: E402
 
 REF = dict(D=70.0, n=35, fpw=5)
 FOWLER = dict(ab=10.0, rate=np.log(2) / (0.35 * 2.5), Tk=7.0, zone=(59.0, 61.0))
@@ -42,6 +49,12 @@ SCHEDULES = [
     ("54 Gy / 18 fx", 54.0, 18, 5),
     ("46.5 Gy / 15 fx", 46.5, 15, 5),
 ]
+PROBES = [("66 Gy / 30 fx", 66.0, 30, 5), ("67 Gy / 30 fx", 67.0, 30, 5), ("62.5 Gy / 25 fx", 62.5, 25, 5),
+          ("63 Gy / 25 fx", 63.0, 25, 5), ("56 Gy / 20 fx", 56.0, 20, 5), ("57 Gy / 20 fx", 57.0, 20, 5),
+          ("58 Gy / 20 fx", 58.0, 20, 5)]
+HYPNO = dict(test=(55.0, 20, 5), control=(66.0, 33, 6), control_lrc=0.512,
+             muc_events=(190, 208), muc_patients=(373, 380))   # grade 3 or worse mucositis, test and control
+EPS = 1e-10  # equality with the reference counts as preserved
 
 
 def treatment_days(m, fpw):
@@ -77,6 +90,18 @@ def q(x):
     return med, lo, hi
 
 
+def odds_ratio_wald(a, n1, c, n2, add=0.0):
+    """Odds ratio of a/n1 against c/n2 with a log-Wald 95% interval. add: count added to every cell."""
+    a, b, c, d = a + add, n1 - a + add, c + add, n2 - c + add
+    lor, se = np.log(a * d / (b * c)), np.sqrt(1 / a + 1 / b + 1 / c + 1 / d)
+    return tuple(float(np.exp(lor + z * se)) for z in (0.0, -1.959964, 1.959964))
+
+
+def paired_di(did, dd):
+    """Fixed-onset samples repeated in the row order of the dose-dependent file."""
+    return did.set_index("di_draw").loc[dd["di_draw"].values].reset_index()
+
+
 def score(D, m, fpw, ref, did, dd, ef):
     """All endpoint contrasts of schedule (D, m, fpw) against schedule ref = (D, m, fpw)."""
     days, rdays = treatment_days(m, fpw), treatment_days(ref[1], ref[2])
@@ -86,6 +111,11 @@ def score(D, m, fpw, ref, did, dd, ef):
         dE = f(p, D, m, T) - f(p, ref[0], ref[1], rT)
         out[f"tumor_{tag}"], out[f"tumor_{tag}_lo"], out[f"tumor_{tag}_hi"] = q(dE)
         out[f"tumor_{tag}_p_loss3"] = float(np.mean(dE < -3.0))
+        out[f"tumor_{tag}_share"] = float(np.mean(dE >= -EPS))
+    pd_ = paired_di(did, dd)
+    both = (np.asarray(eff_di(pd_, D, m, T) - eff_di(pd_, ref[0], ref[1], rT)) >= -EPS) & \
+        (np.asarray(eff_dd(dd, D, m, T) - eff_dd(dd, ref[0], ref[1], rT)) >= -EPS)
+    out["tumor_both_count"], out["tumor_both_share"] = int(both.sum()), float(both.mean())
     out["fowler_bed"], out["fowler_ref"] = fowler_bed(D, m, T), fowler_bed(ref[0], ref[1], rT)
     dEe = early_fit_E(D, m, days, ef["ab_e"].values, ef["r_e"].values) - \
         early_fit_E(ref[0], ref[1], rdays, ef["ab_e"].values, ef["r_e"].values)
@@ -117,7 +147,8 @@ def tumor_isoeffective_dose(f, p, m, T, ref, lo=20.0, hi=120.0, step=0.25):
     grid = np.arange(lo, hi + step / 2, step)
     a, b, found = np.full(n, np.nan), np.full(n, np.nan), np.zeros(n, bool)
     prev = ev(np.full(n, grid[0]))
-    assert (prev < 0).all(), "the lowest dose already reaches the reference"
+    if not (prev < 0).all():
+        raise ValueError("the lowest dose already reaches the reference")
     for g0, g1 in zip(grid[:-1], grid[1:]):
         cur = ev(np.full(n, g1))
         hit = (~found) & (cur >= 0)
@@ -139,47 +170,90 @@ def fowler_limit_dose(m, T, bed):
 
 
 def load(draws_dir):
-    di = pd.read_csv(os.path.join(draws_dir, "tumor_di_primary.csv"))
-    dd = pd.read_csv(os.path.join(draws_dir, "tumor_dd_primary.csv"))
+    """Validated draws: (1,000 distinct fixed-onset samples, 4,000 paired dose-dependent rows,
+    4,000 mucositis-fit rows). Raises ValueError when a file is damaged or the files are unpaired."""
+    di, dd = load_tumor(draws_dir)
     ef = pd.read_csv(os.path.join(draws_dir, "early_fit_draws.csv"))
-    assert len(di) == 4000 and len(dd) == 4000 and len(ef) == 4000, "expected 4,000 rows per file"
-    assert (di["di_draw"].values == dd["di_draw"].values).all(), "tumor files are not paired"
-    did = di.drop_duplicates("di_draw")
-    assert len(did) == 1000, "expected 1,000 distinct fixed-onset samples"
-    assert (ef[["ab_e", "r_e", "kappa"]] > 0).all().all()
-    return did, dd, ef
+    cols = ["ab_e", "r_e", "kappa", "gamma"]
+    if not set(cols) <= set(ef.columns) or len(ef) != 4000:
+        raise ValueError("mucositis draws: expected 4,000 rows with columns " + ", ".join(cols))
+    if not np.isfinite(ef[cols].to_numpy(float)).all() or not (ef[cols[:3]] > 0).all().all():
+        raise ValueError("mucositis draws: a value is missing, infinite or not positive")
+    return di.drop_duplicates("di_draw").reset_index(drop=True), dd, ef
+
+
+def window_row(m, ref, did, dd, ef):
+    """One number of fractions at 5 per week: limits, tumor-equivalent doses, and scores at the caps."""
+    zone = FOWLER["zone"]
+    D = float(late_isoeffective_dose(m))
+    r = score(D, m, 5, ref, did, dd, ef)          # legacy columns: scored at the late-equivalent dose D
+    T = r["T"]
+    r["D_late_ab2"] = float(late_isoeffective_dose(m, b=LATE_AB_RANGE[0]))
+    r["D_late_ab45"] = float(late_isoeffective_dose(m, b=LATE_AB_RANGE[1]))
+    r["D_acute59"], r["D_acute61"] = float(fowler_limit_dose(m, T, zone[0])), float(fowler_limit_dose(m, T, zone[1]))
+    for tag, f, p in (("di", eff_di, did), ("dd", eff_dd, dd)):
+        Dt = tumor_isoeffective_dose(f, p, m, T, (REF["D"], REF["n"], 47))
+        r[f"D_tumor_{tag}_undefined"] = float(np.mean(np.isnan(Dt)))
+        Dt = np.where(np.isnan(Dt), np.inf, Dt)   # no crossing stays in the denominator as a failure
+        r[f"D_tumor_{tag}"], r[f"D_tumor_{tag}_lo"], r[f"D_tumor_{tag}_hi"] = q(Dt)
+        r[f"p_window_{tag}"] = float(np.mean(Dt <= min(D, r["D_acute61"])))
+    for edge, key in ((zone[1], "61"), (zone[0], "59")):
+        U = min(D, r[f"D_acute{key}"])
+        u = score(U, m, 5, ref, did, dd, ef)      # every endpoint at the operative cap itself
+        r[f"U{key}"] = U
+        r[f"limit{key}"] = "late" if D <= r[f"D_acute{key}"] else "acute"
+        for tag in ("di", "dd", "both"):
+            r[f"p_pass_{tag}_U{key}"] = u[f"tumor_{tag}_share"]
+        for k in ("muc_or", "muc_or_lo", "muc_or_hi", "late", "late_low_ab", "late_time", "fowler_bed"):
+            r[f"{k}_U{key}"] = u[k]
+        r[f"late_ab2_U{key}"] = late_eqd2(U, m, T, LATE_AB_RANGE[0]) - late_eqd2(REF["D"], REF["n"], 47, LATE_AB_RANGE[0])
+        # overlap of the two median tumor-equivalent doses with the cap; negative width is a gap, not a range
+        r[f"overlap_width{key}"] = U - max(r["D_tumor_di"], r["D_tumor_dd"])
+    return r
+
+
+def hypno_row(did, dd, ef):
+    """HYPNO test arm against its own control arm. The tumor ratio exp(-alpha dE) is a structural model
+    ratio (see hypno_contrast.py). Observed mucositis odds ratio: from the published counts."""
+    (D, m, k), ref = HYPNO["test"], HYPNO["control"]
+    h = score(D, m, k, ref, did, dd, ef)
+    days, rdays = treatment_days(m, k), treatment_days(ref[1], ref[2])
+    for tag, f, p in (("di", eff_di, did), ("dd", eff_dd, dd)):
+        dE = np.asarray(f(p, D, m, int(days[-1])) - f(p, ref[0], ref[1], int(rdays[-1])))
+        ratio = np.exp(-p["alpha"].values * dE)
+        h[f"ratio_{tag}"], h[f"ratio_{tag}_lo"], h[f"ratio_{tag}_hi"] = q(ratio)
+        h[f"lrc_pp_{tag}"], h[f"lrc_pp_{tag}_lo"], h[f"lrc_pp_{tag}_hi"] = q(100 * (HYPNO["control_lrc"] ** ratio - HYPNO["control_lrc"]))
+    dEe = early_fit_E(D, m, days, ef["ab_e"].values, ef["r_e"].values) - \
+        early_fit_E(ref[0], ref[1], rdays, ef["ab_e"].values, ef["r_e"].values)
+    # sensitivity to coding: one step less of planned chemotherapy applied to every patient of the test arm
+    h["muc_or_chemo"], h["muc_or_chemo_lo"], h["muc_or_chemo_hi"] = q(np.exp(ef["kappa"].values * dEe - ef["gamma"].values))
+    (a, c), (n1, n2) = HYPNO["muc_events"], HYPNO["muc_patients"]
+    h["obs_muc_or"], h["obs_muc_or_lo"], h["obs_muc_or_hi"] = odds_ratio_wald(a, n1, c, n2)
+    h["obs_muc_or_half"], h["obs_muc_or_half_lo"], h["obs_muc_or_half_hi"] = odds_ratio_wald(a, n1, c, n2, add=0.5)
+    return h
 
 
 def main(draws_dir, out_dir):
     did, dd, ef = load(draws_dir)
     os.makedirs(out_dir, exist_ok=True)
     ref = (REF["D"], REF["n"], REF["fpw"])
+    keys = [(D, m, fpw) for _, D, m, fpw in SCHEDULES + PROBES]
+    if len(set(keys)) != len(keys):
+        raise ValueError("schedule keys (dose, fractions, fractions per week) are not unique")
     rows = [dict(name=nm, **score(D, m, fpw, ref, did, dd, ef)) for nm, D, m, fpw in SCHEDULES]
+    probes = [dict(name=nm, **score(D, m, fpw, ref, did, dd, ef)) for nm, D, m, fpw in PROBES]
+    win = [window_row(m, ref, did, dd, ef) for m in range(15, 36)]
+    h = hypno_row(did, dd, ef)
     pd.DataFrame(rows).to_csv(os.path.join(out_dir, "schedules.csv"), index=False)
-    win = []
-    for m in range(15, 36):
-        D = float(late_isoeffective_dose(m))
-        r = score(D, m, 5, ref, did, dd, ef)
-        r["D_late_ab2"] = float(late_isoeffective_dose(m, b=LATE_AB_RANGE[0]))
-        r["D_late_ab45"] = float(late_isoeffective_dose(m, b=LATE_AB_RANGE[1]))
-        for tag, f, p in (("di", eff_di, did), ("dd", eff_dd, dd)):
-            Dt = tumor_isoeffective_dose(f, p, m, r["T"], (REF["D"], REF["n"], 47))
-            r[f"D_tumor_{tag}_undefined"] = float(np.mean(np.isnan(Dt)))
-            Dt = np.where(np.isnan(Dt), np.inf, Dt)
-            r[f"D_tumor_{tag}"], r[f"D_tumor_{tag}_lo"], r[f"D_tumor_{tag}_hi"] = q(Dt)
-            r[f"p_window_{tag}"] = float(np.mean(Dt <= min(D, fowler_limit_dose(m, r["T"], FOWLER["zone"][1]))))
-        r["D_acute59"] = float(fowler_limit_dose(m, r["T"], FOWLER["zone"][0]))
-        r["D_acute61"] = float(fowler_limit_dose(m, r["T"], FOWLER["zone"][1]))
-        win.append(r)
+    pd.DataFrame(probes).to_csv(os.path.join(out_dir, "probes.csv"), index=False)
     pd.DataFrame(win).to_csv(os.path.join(out_dir, "window.csv"), index=False)
-    h = score(55.0, 20, 5, (66.0, 33, 6), did, dd, ef)
     pd.DataFrame([dict(name="HYPNO: 55 Gy / 20 fx against 66 Gy / 33 fx at 6 per week", **h)]).to_csv(
         os.path.join(out_dir, "hypno.csv"), index=False)
     pd.set_option("display.width", 250, "display.max_columns", 40, "display.precision", 2)
-    print(pd.DataFrame(rows).drop(columns=["D", "n", "fpw"]).to_string())
-    print(pd.DataFrame(win)[["n", "T", "D", "D_late_ab2", "D_late_ab45", "D_acute59", "D_acute61", "D_tumor_di",
-                             "D_tumor_di_lo", "D_tumor_di_hi", "D_tumor_dd", "D_tumor_dd_lo", "D_tumor_dd_hi",
-                             "p_window_di", "p_window_dd", "fowler_bed", "muc_or", "muc_or_lo", "muc_or_hi"]].to_string())
+    print(pd.DataFrame(rows + probes).drop(columns=["D", "n", "fpw"]).to_string())
+    print(pd.DataFrame(win)[["n", "T", "D", "D_acute59", "D_acute61", "U61", "limit61", "D_tumor_di", "D_tumor_dd",
+                             "overlap_width61", "overlap_width59", "p_pass_di_U61", "p_pass_dd_U61", "p_pass_both_U61",
+                             "p_pass_both_U59", "muc_or_U61", "late_U61"]].to_string())
     print(pd.Series(h).to_string())
 
 

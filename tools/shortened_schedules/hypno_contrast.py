@@ -4,6 +4,10 @@ Usage: python3 hypno_contrast.py DRAWS_DIR OUT_DIR
 DRAWS_DIR holds tumor_di_primary.csv and tumor_dd_primary.csv (row-paired).
 Writes contrasts.csv and prints a summary. Model equations: refit explainer,
 Section 1.5 (dose-independent, DI, and calibrated dose-dependent, DD).
+
+exp(-alpha * delta E) is reported as a structural model ratio: the ratio of -log(control
+probability) of two schedules with equal baselines. It equals a hazard ratio only under
+proportional hazards at one horizon, and it is not a noninferiority test.
 """
 import sys, os
 import numpy as np, pandas as pd
@@ -45,13 +49,37 @@ def summ(x):
     q = np.percentile(x, [50, 2.5, 97.5, 10, 90])
     return dict(median=q[0], lo95=q[1], hi95=q[2], lo80=q[3], hi80=q[4])
 
-def main(draws_dir, out_dir):
+def load_tumor(draws_dir, n_rows=4000, n_parents=1000, anchor=(70.0, 35, 47.0), tol=1e-4):
+    """Read and validate the paired tumor draws. Returns (di, dd), row i of dd fitted given row i of di.
+    Raises ValueError on any violated condition, so a damaged file cannot be scored."""
     di = pd.read_csv(os.path.join(draws_dir, "tumor_di_primary.csv"))
     dd = pd.read_csv(os.path.join(draws_dir, "tumor_dd_primary.csv"))
-    assert len(di) == len(dd) == 4000 and (di.di_draw.values == dd.di_draw.values).all()
-    assert np.allclose(di.alpha, dd.alpha) and np.allclose(di.ab, dd.ab)
+
+    def need(ok, msg):
+        if not ok:
+            raise ValueError("tumor draws: " + msg)
+    for name, f, cols in (("DI", di, ["alpha", "ab", "lambda", "Tk", "g", "di_draw"]),
+                          ("DD", dd, ["alpha", "ab", "lambda", "c_over_alpha", "g", "di_draw", "dd_chain", "dd_iter"])):
+        need(set(cols) <= set(f.columns), f"{name} file lacks columns {sorted(set(cols) - set(f.columns))}")
+        need(len(f) == n_rows, f"{name} file has {len(f)} rows, expected {n_rows}")
+        need(np.isfinite(f[cols].to_numpy(float)).all(), f"{name} file has a missing or infinite value")
+        need((f[[c for c in cols if c not in ("di_draw", "dd_chain", "dd_iter")]] > 0).all().all(),
+             f"{name} file has a parameter that is not positive")
+    need((di["di_draw"].values == dd["di_draw"].values).all(), "the two files are not in the same row order")
+    need(di["di_draw"].nunique() == n_parents, f"expected {n_parents} distinct fixed-onset samples")
+    need((di.groupby("di_draw").size() == n_rows // n_parents).all(), "a fixed-onset sample does not have exactly 4 rows")
+    need((di.groupby("di_draw").nunique() == 1).all().all(), "rows of one fixed-onset sample differ")
+    need(not dd.duplicated(["di_draw", "dd_chain", "dd_iter"]).any(), "duplicated dose-dependent sample")
+    for c in ("alpha", "ab", "g"):
+        need(np.array_equal(di[c].values, dd[c].values), f"{c} differs between the paired files")
+    gap = float(np.abs(eff_di(di, *anchor) - eff_dd(dd, *anchor)).max())
+    need(gap < tol, f"models differ by {gap:.3g} Gy at the calibration schedule (limit {tol:g})")
+    return di, dd
+
+
+def main(draws_dir, out_dir):
+    di, dd = load_tumor(draws_dir)
     did = di.drop_duplicates("di_draw")           # 1,000 distinct DI draws
-    assert len(did) == 1000
     rows = []
     for a, b in PAIRS:
         for model, p, f in (("DI", did, eff_di), ("DD", dd, eff_dd)):
@@ -59,16 +87,13 @@ def main(draws_dir, out_dir):
             r = dict(contrast=f"{a} minus {b}", model=model, quantity="delta_eff_BED_Gy", **summ(d))
             rows.append(r)
             if a.startswith("hypno_test") and b.startswith("hypno_control"):
-                # ratio of -log(control probability): exp(-alpha * delta)
+                # structural ratio of -log(control probability): exp(-alpha * delta)
                 hr = np.exp(-p["alpha"].values * d)
                 rows.append(dict(contrast=r["contrast"], model=model, quantity="ratio_minus_log_control", **summ(hr)))
-                for base in (0.512,):   # observed 3-year control in the HYPNO control arm
-                    pp = 100 * (np.exp(np.log(base) * hr) - base)
-                    rows.append(dict(contrast=r["contrast"], model=model,
-                                     quantity=f"control_difference_pp_at_control_{base}", **summ(pp)))
-                    rows.append(dict(contrast=r["contrast"], model=model,
-                                     quantity="share_draws_ratio_above_1.30", median=float(np.mean(hr > 1.30)),
-                                     lo95=np.nan, hi95=np.nan, lo80=np.nan, hi80=np.nan))
+                base = 0.512                      # observed 3-year control in the HYPNO control arm
+                pp = 100 * (np.exp(np.log(base) * hr) - base)
+                rows.append(dict(contrast=r["contrast"], model=model,
+                                 quantity=f"control_difference_pp_at_control_{base}", **summ(pp)))
     out = pd.DataFrame(rows)
     os.makedirs(out_dir, exist_ok=True)
     out.to_csv(os.path.join(out_dir, "contrasts.csv"), index=False)

@@ -12,13 +12,23 @@ Run from the repository root:
 
     python3 tools/shortened_schedules/feasibility.py draws tools/shortened_schedules/output
     python3 tools/shortened_schedules/hypno_contrast.py draws tools/shortened_schedules/output
+    python3 tools/shortened_schedules/influence_tumor.py . tools/shortened_schedules/output
+    python3 tools/shortened_schedules/influence_acute.py . tools/shortened_schedules/output
+    python3 tools/shortened_schedules/clock_sensitivity.py . ARCHIVE_DIR tools/shortened_schedules/output
+    python3 tools/shortened_schedules/make_figures.py . tools/shortened_schedules/output/window.csv FIGURE_DIR
     python3 -m pytest tests/python/test_shortened_schedules.py -q
+
+Both loaders refuse posterior files that are damaged or not paired (4,000 rows, 1,000 fixed-onset parents with four dose-dependent rows each, equal α, α/β and g in the two files, and equal repopulation loss at 70 Gy in 35 fractions over 47 days).
 
 Outputs in `output/`:
 
-- `schedules.csv`: eight named schedules against the reference.
-- `window.csv`: for 15 to 35 fractions at 5 per week, the total dose with the same tumor effect as the reference (median and 95% interval, both models), the dose with the same late effect, and the doses at which the Fowler acute BED is 59 and 61 Gy10.
-- `hypno.csv`: the HYPNO test arm (55 Gy in 20 fractions, 26 days) against its own control arm (66 Gy in 33 fractions at 6 per week, 38 days).
+- `schedules.csv`: eight named schedules against the reference, with the share of posterior samples in which the tumor effect is at least that of the reference under each model and under both models in the same paired sample.
+- `probes.csv`: the same for seven further prescriptions near the limits (66 and 67 Gy in 30 fractions, 62.5 and 63 Gy in 25, 56, 57 and 58 Gy in 20).
+- `window.csv`: for 15 to 35 fractions at 5 per week, the total dose with the same tumor effect as the reference (median and 95% interval, both models), the dose with the same late effect, the doses at which the Fowler acute BED is 59 and 61 Gy10, the upper dose limit `U61` (the lower of the late-equivalent dose and the 61 Gy10 dose) and `U59`, and the shares, mucositis odds ratio and late change evaluated at those limits.
+- `hypno.csv`: the HYPNO test arm (55 Gy in 20 fractions, 26 days) against its own control arm (66 Gy in 33 fractions at 6 per week, 38 days): tumor contrasts, the structural model ratio exp(−αΔE) (a hazard ratio only under proportional hazards), the implied difference in 3-year locoregional control, and the observed mucositis odds ratio from the published counts (190 of 373 against 208 of 380, log-Wald interval).
 - `contrasts.csv`: tumor contrasts only, from `hypno_contrast.py`.
+- `influence_tumor_likelihood.csv`: the fixed-onset model refitted by maximum likelihood with each of the 19 trials removed (17 starting points per fit). It has no priors and does not refit the dose-dependent model, so it shows the direction and approximate size of the influence of a trial on a point estimate and not on the posterior shares. Each fit is checkpointed and reused only when the data, code, starting points and seed match.
+- `influence_acute.csv`: the mucositis fit with each of the 22 trials removed, read from the saved step 6 refits (`docs/development/2026_11_10_early_toxicity/step6_review/cache/`, which is not in the repository, so this file can be regenerated only where those refits exist).
+- `clock_sensitivity.csv`: shares at fixed doses with delivered and with nominal overall times in fitting. `ARCHIVE_DIR` is a folder with the posterior files of the nominal-time fit, which are not in this repository.
 
-These results have not been reviewed outside the author group and have not been published. The mucositis odds ratios are model outputs for radiation schedules alone and are not patient risk estimates. Record: `docs/development/2026_12_25_shortened_schedules_analysis.md`.
+The influence analyses were added after the main results were known and are exploratory. These results have not been reviewed outside the author group and have not been published. The shares express parameter uncertainty under the models and are not probabilities of a clinical outcome. The mucositis odds ratios are model outputs for radiation schedules alone and are not patient risk estimates. A dose below the Fowler zone has not thereby been shown to be tolerated. Record: `docs/development/2026_12_25_shortened_schedules_analysis.md`.

@@ -40,3 +40,26 @@ Verification, 2026-12-25, on the branch `shortened_schedules_2026_12_25` (base `
 ## Limits
 
 Not reviewed outside the author group. Late effects are assumed, not fitted. The Fowler zone comes from historical schedules. The trial-count mucositis fit pools grading scales and is not a patient risk model.
+
+## Revision after the external audit of 2026-12-25
+
+**What moves:** nothing in the calculator. In this research analysis, `window.csv`, `schedules.csv` and `hypno.csv` gained columns and `contrasts.csv` lost two rows. No value that was already in these files changed.
+
+The audit (`HNSCC_BED_manuscript_and_trial_influence_audit_2026-12-25.md`, kept outside this repository) was checked against the files before anything was changed. Its numbers reproduced: sampler divergences in all 19 leave-one-trial-out folds of the dose-dependent model (415 in total, `fit/output_refit_2026_10_25c/loso_dd.json`), the paired counts (471 of 4,000 for 60 Gy in 25 fractions, 268 for 55 Gy in 20), the common dose range of 0.49 Gy at 20 fractions, and the trial-removal tables.
+
+Changes, with the reason for each:
+
+- **Shares were scored at the late-equivalent dose even where the acute zone was lower.** For 20 fractions the late-equivalent dose is 58.88 Gy and the 61 Gy10 dose is 58.28 Gy. `window_row` now scores at the upper limit `U61 = min(late, acute 61)` and at `U59`, and keeps the old columns.
+- **Marginal shares were read as if they were joint.** `score` now also returns the share under both models in the same paired row. For 60 Gy in 25 fractions: fixed onset 53%, dose-dependent 13%, both 12%.
+- **A tumor ratio was labeled as a hazard ratio and compared with a noninferiority margin.** The rows `share_draws_ratio_above_1.30` were removed from `contrasts.csv`. `hypno.csv` now names the quantity a model ratio and adds the implied difference in locoregional control (−7.3 and −4.6 percentage points against −0.5 observed).
+- **The observed HYPNO mucositis odds ratio was not computed.** `odds_ratio_wald` gives 0.86 (0.64 to 1.14) from the published counts.
+- **The loaders accepted damaged posterior files.** `load_tumor` now checks row counts, pairing, finite and positive values, equal shared parameters and the anchor.
+- **No measure of dependence on single trials existed.** `influence_tumor.py`, `influence_acute.py` and `clock_sensitivity.py` were added. Removing any one of six trials (CAIR, CHART, Ghoshal, RTOG 9003, TROG 91.01, Yamazaki) reverses the sign of the likelihood estimate for 60 Gy in 25 fractions (+0.23 Gy with all trials). 55 Gy in 20 and 54 Gy in 18 stay negative and 65 Gy in 30 stays positive in all 19 fits. Nominal overall times raise the share for 55 Gy in 20 fractions from 18% to 55% (fixed onset).
+
+Decisions: the accepted fits are retained and the Fowler model stays the default acute model, as the audit recommended. The Bayesian two-stage removal of each tumor trial (19 fixed-onset refits and their dose-dependent calibrations) was not run. The audit states that it is needed only if posterior influence is to be claimed, and nothing here claims it.
+
+Dismissed or deferred: the unit label "Gy·day" for the dose-dependent onset constant in `tools/build_model_methods.py:53` and `draws/model_methods.json` should read Gy of BED. It is shipped calculator metadata, so it is left for the held 4.8.1 repairs and not changed on this research branch. The replay of the calculator's fitted-toxicity research list for each removed trial (R code) was not run.
+
+Tests: `tests/python/test_shortened_schedules.py`, 22 tests. Each new test was observed to fail when the line it protects was changed (anchor check, duplicate check, odds ratio at the limit, paired count, Wald standard error, HYPNO control arm, tolerance sign, clamp of the common range, sign of the chemotherapy term). Two changes stayed green because a second check catches the same damage: removing the equality check on g is still caught by the anchor check, and removing the finite check is still caught by the positivity check.
+
+Verification, 2026-12-25, branch `shortened_schedules_2026_12_25`: `python3 -m pytest tests/python/test_shortened_schedules.py -q` gives 22 passed (8 passed before this revision, at `fc43058`). `influence_tumor.py` with 15 random starts: 26 s on 8 workers.
