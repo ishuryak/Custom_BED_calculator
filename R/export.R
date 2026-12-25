@@ -691,7 +691,13 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR) {
   reg <- check_regimen(sc$regimen, "regimen"); ref <- check_regimen(sc$comparison, "comparison")
   if (!is.null(sc$early)) {
     ec <- early_calendars(sc$early); reg$calendar <- ec$regimen; ref$calendar <- ec$comparison
-    for (x in list(list(reg, "regimen"), list(ref, "comparison")))      # the recorded dates must give the recorded time
+    # The recorded dates must give the recorded time wherever the early exposure of that regimen is USED
+    # (audit of 2026-12-24, item 4.2): always for the evaluated regimen, and for the comparison only
+    # when it is the early limit's baseline. With the HYPNO limit the comparison supplies tumor and late
+    # values only, which need its overall time and no dates; requiring dates made a file its own app
+    # had written unreplayable.
+    need_dates <- c(list(list(reg, "regimen")), if (identical(sc$limits$early$mode, "reference")) list(list(ref, "comparison")))
+    for (x in need_dates)
       if (is.null(fit_treatment_days(x[[1]]$m, x[[1]]$T, regimen_calendar(x[[1]]))))
         replay_fail("the ", x[[2]], "'s recorded calendar cannot give ", x[[1]]$m, " fractions in ", x[[1]]$T, " days.")
   }

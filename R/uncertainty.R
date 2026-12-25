@@ -556,10 +556,19 @@ uncertain_search <- function(ref, di, dd, tx, limits, threshold = 0, rule = "min
                              calendar = default_calendar(), tox_share_min = 0.9, chunk = 250,
                              oar_fun = NULL, progress = NULL) {
   stopifnot(rule %in% SELECTION_RULES)
+  cand_cal <- candidate_calendar(calendar)
+  tx_cal <- attr(tx, "calendar")
+  if (!is.null(tx_cal) && !identical(calendar_text(candidate_calendar(tx_cal)), calendar_text(cand_cal)))
+    stop("The search calendar (", calendar_text(cand_cal), ") differs from the calendar carried by the toxicity draws (",
+         calendar_text(candidate_calendar(tx_cal)), "). Give one candidate calendar.", call. = FALSE)
   g <- regimen_grid(ref, m_range, d_step, d_max, min_days_saved, calendar)
   if (nrow(g) == 0) return(structure(data.frame(), reason = "empty_grid"))
   parts <- lapply(split(seq_len(nrow(g)), ceiling(seq_len(nrow(g)) / chunk)), function(ix) {
     r <- g[ix, , drop = FALSE]
+    # Each chunk carries the calendar the grid's overall times were built on (audit of 2026-12-24, item
+    # 4.1). Subsetting dropped it, so the candidates' treatment dates came from a hidden attribute of the
+    # toxicity draws, or from Monday, five fractions a week, when a direct caller did not set one.
+    attr(r, "calendar") <- cand_cal
     td <- tumor_deltas(r, ref, di, dd)
     oar <- if (is.null(oar_fun)) NULL else oar_fun(r, tx)
     tox <- toxicity_ok_draws(r, ref, tx, limits, oar)

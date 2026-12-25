@@ -309,3 +309,205 @@ test_that("3.3 in the app: a Gy value present when the session starts is tagged 
     expect_identical(gy_stale_organs(), "mandible")
   })
 })
+
+# --- 4.1: the Both-model screen uses the comparison's and the candidates' own calendars ----------------
+
+refit_p <- in_app(modifyList(default_params(), startup_profile(refit_profile())$values))
+fit <- in_app(load_early_fit())
+fitted_p <- in_app(fitted_early_params(refit_p, fit))
+di <- in_app(load_draws("di")); dd <- in_app(load_draws("dd"))
+STD <- list(m = 35, d = 2, T = 47)
+keys_of <- function(x) if (nrow(x) == 0) character() else sort(sprintf("%d x %.2f in %g", as.integer(x$m), x$d, x$T))
+app_inputs <- list(m = 20, d = 2.75, auto_T = TRUE, T = 26, ref_m = 35, ref_d = 2, ref_auto_T = TRUE, ref_T = 47,
+  comparator = "custom", early_model = "fitted", ab_e = 10, alpha_e = .35, Tp_e = 2.5, Tk_e = 7, chemo = FALSE, ab_l = 3,
+  criterion = "both", rank_by = "worst", m_range = c(1, 34), min_gain = -5, min_days = 7, d_step = "0.05", d_max = 5,
+  early_mode = "reference", late_mode = "reference", tol_early = 5, tol_late = 5, skip_days = "", fx_week = "5",
+  ref_fx_week = "5", start_day = "1", anchor_m = 35, anchor_d = 2, preset = "refit", dd_mode = "calibrated",
+  agree_cmp = "global", agree_threshold_mode = "global", agree_days = 7, agree_margin = -5,
+  `oar-library` = "QUANTEC", `oar-ab_cord` = 2, `oar-ab_oar` = 3, `oar-mode` = "percent", `oar-use_in_search` = FALSE,
+  `unc-variant` = "primary", `unc-tumor_crit` = "di", `unc-tox_source` = "fixed",
+  `unc-rule` = "min_q10", `unc-tox_share` = 90, `unc-tcp0` = 70)
+app_inputs <- in_app(modifyList(app_inputs, startup_profile()$values))
+
+test_that("4.1 engine: early exposure at 26 x 2.25 Gy depends on the candidate calendar (T 36 against T 30)", in_app({
+  five <- compute_all(26, 2.25, 36, fitted_p, default_anchor(), default_calendar())$bed_early
+  six <- compute_all(26, 2.25, 30, fitted_p, default_anchor(), list(fx_per_week = 6, start_weekday = 1, skip_days = integer()))$bed_early
+  std <- compute_all(35, 2, 47, fitted_p, default_anchor(), default_calendar())$bed_early
+  expect_equal(c(std, five, six), c(20.377810, 25.309518, 34.636785), tolerance = 1e-6)
+  expect_true(five <= std + 5 && six > std + 5)                       # the same dose passes on one calendar only
+}))
+
+test_that("4.1 in the app: Custom and Both-model list the same regimens for the same comparison, calendar and criteria", {
+  shiny::testServer(app_abs, {
+    # Case 1: standard comparison, candidates six fractions a week, at least 7 days saved.
+    do.call(session$setInputs, modifyList(app_inputs, list(fx_week = "6", auto_T = TRUE)))
+    expect_identical(agree_ref()$calendar$fx_per_week, 5L)            # the comparison keeps its own week
+    expect_identical(agree_args()$calendar$fx_per_week, 6L)           # the candidates use the entered one
+    cu <- suggestions(); ag <- agreement()
+    expect_identical(nrow(cu), 0L)
+    expect_identical(nrow(ag), 0L)                                    # was 5 listed (26 x 2.25 Gy scored at T 36, not T 30)
+    expect_match(text_of(output$agree_context), "Candidates: 6 fractions/week, starting Monday")
+    expect_match(text_of(output$search_note), "6 fractions/week, starting Monday")
+    # Case 2: the six-a-week HYPNO control as comparison, candidates five a week, at least 1 day saved.
+    session$setInputs(comparator = "hypno_control", fx_week = "5", m_range = c(1, 32), min_days = 1, agree_days = 1)
+    want <- c("22 x 2.60 in 30", "23 x 2.55 in 31", "24 x 2.50 in 32", "25 x 2.45 in 33", "26 x 2.40 in 36", "27 x 2.35 in 37")
+    expect_identical(agree_ref()$calendar$fx_per_week, 6)
+    expect_identical(keys_of(suggestions()), want)
+    expect_identical(keys_of(agreement()), want)                      # was 0 listed: "nonpositive early reference"
+    expect_identical(keys_of(attr(agreement(), "feasible")), keys_of(attr(suggestions(), "feasible")))
+    # The agreement file records the candidate calendar and replays to the same rows.
+    sc <- jsonlite::fromJSON(scenario_json(scenario_agree()))
+    expect_identical(sc$search$calendar$fx_per_week, 5L)
+    expect_identical(sc$early$comparison_calendar$fx_per_week, 6L)
+    session$setInputs(fx_week = "6", m_range = c(1, 32))
+    sc6 <- jsonlite::fromJSON(scenario_json(scenario_agree()))
+    expect_identical(sc6$search$calendar$fx_per_week, 6L)
+    expect_identical(sc6$early$calendar$fx_per_week, 6L)              # one calendar in the file, not 6 beside a missing one
+    expect_identical(keys_of(rerun_scenario(sc6)), keys_of(agreement()))
+  })
+})
+
+test_that("4.1 uncertainty search: an explicit candidate calendar is enough, and a conflicting one is refused", in_app({
+  tx <- early_fit_toxicity_draws(nrow(di), fit)                       # no calendar attribute: a direct caller
+  lim <- list(early = list(mode = "reference", tol = 20), late = list(mode = "reference", tol = 5))
+  six_wed <- list(fx_per_week = 6, start_weekday = 3, skip_days = integer())
+  run <- function(chunk, tx0 = tx) uncertain_search(STD, di, dd, tx0, lim, -5, "min_q10", m_range = 24:25, d_step = .05,
+                                                    d_max = 2.5, min_days_saved = 7, calendar = six_wed, tox_share_min = .9, chunk = chunk)
+  a <- run(250); g <- attr(a, "grid")
+  expect_gt(nrow(a), 0)                                               # was: no winners (candidates dated Monday, five a week)
+  row <- function(m, d) g[g$m == m & abs(g$d - d) < 1e-9, ]
+  expect_equal(c(row(25, 2.10)$T, row(24, 2.10)$T), c(29, 28))
+  expect_equal(c(row(25, 2.10)$share_tox, row(24, 2.10)$share_tox), c(0.90475, 0.908))
+  b <- run(1)                                                         # the chunk size changes nothing
+  expect_equal(attr(b, "grid")[, c("m", "d", "T", "share_tox", "share_joint", "min_q10")], g[, c("m", "d", "T", "share_tox", "share_joint", "min_q10")])
+  tx5 <- tx; attr(tx5, "calendar") <- default_calendar()
+  expect_error(run(250, tx5), "differs from the calendar carried by the toxicity draws")
+  tx6 <- tx; attr(tx6, "calendar") <- c(six_wed[1:2], list(skip_days = 9L))   # skipped days never apply to candidates
+  expect_equal(attr(run(250, tx6), "grid")$share_tox, g$share_tox)
+}))
+
+# --- 4.2: an invalid early limit is not a valid search with no result -----------------------------------
+
+unzip_to <- function(f) { td <- tempfile("v481_"); dir.create(td); zip::unzip(f, exdir = td); td }
+fowler_inputs <- modifyList(app_inputs, list(early_model = "fowler", m_range = c(25, 34), agree_days = 7, min_days = 7))
+
+test_that("4.2 engine: the basis of an early limit is decided before the allowance is added", in_app({
+  bad <- modifyList(refit_p, list(lambda_e = log(2) / 0.9))            # Fowler form, doubling time 0.9 days
+  b <- early_limit_basis(bad, "reference", STD, tol = 10)
+  expect_false(b$usable); expect_identical(b$code, "invalid_baseline")
+  expect_equal(b$baseline, -1.82, tolerance = 5e-3); expect_true(is.na(b$cap))   # never -1.82 + 10 = +8.18
+  h <- early_limit_basis(modifyList(refit_p, list(lambda_e = log(2) / 0.5)), "hypno", STD)
+  expect_false(h$usable); expect_equal(h$baseline, -1.170139, tolerance = 1e-5)
+  d <- early_limit_basis(fitted_p, "reference", list(m = 35, d = 2, T = 48, calendar = default_calendar()), tol = 5)
+  expect_identical(d$code, "missing_dates"); expect_match(d$reason, "end on day 47, not day 48")
+  ok <- early_limit_basis(fitted_p, "reference", STD, tol = 5)
+  expect_true(ok$usable); expect_equal(ok$cap, 25.377810, tolerance = 1e-6)
+  expect_true(early_limit_basis(fitted_p, "hypno", list(m = 35, d = 2, T = 48))$usable)   # the HYPNO limit needs no comparison dates
+  expect_identical(early_limit_basis(fitted_p, "fowler", STD)$code, "incompatible_model")
+  expect_true(early_limit_basis(refit_p, "fenwick", STD)$usable)
+  # The search engine refuses an invalid fixed cap by itself, so a direct caller cannot get a "valid" empty result.
+  s <- suggest_regimens(modifyList(refit_p, list(lambda_e = log(2) / 0.5)), STD, early_cap = -1.170139, tol_late = 5, min_gain = -5, min_days_saved = 7)
+  expect_identical(attr(s, "reason"), "invalid_early_cap")
+  # A signed trial-count baseline is a valid limit, and a valid search may still list nothing.
+  e <- early_limit_eval(fitted_p, "reference", list(m = 30, d = 1.45, T = 40), list(m = 35, d = 1.4, T = 47), tol = 5)
+  expect_true(e$eligible); expect_lt(e$baseline, 0); expect_identical(e$status, "within")
+  none <- suggest_regimens(refit_p, STD, tol_early = 5, tol_late = 5, min_gain = 50, min_days_saved = 7)
+  expect_identical(nrow(none), 0L); expect_null(attr(none, "reason"))
+}))
+
+test_that("4.2 in the app: a nonpositive Fowler baseline blocks both searches, their files and the limits text", {
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, modifyList(fowler_inputs, list(Tp_e = 0.9, tol_early = 10)))
+    expect_true(search()$blocked)
+    expect_match(text_of(output$suggest_msg), "early BED is not positive")
+    expect_match(text_of(output$suggest_msg), "A calendar change does not correct this")
+    expect_match(text_of(output$search_context), "Early toxicity limit: not available")
+    expect_false(grepl("8\\.18", text_of(output$search_context)))     # was printed as the limit
+    expect_error(scenario(), "Nothing to export")
+    expect_identical(nrow(agreement()), 0L)
+    expect_match(text_of(output$agree_msg), "early BED is not positive")
+    expect_false(grepl("8\\.18", text_of(output$agree_context)))
+    expect_error(scenario_agree(), "Nothing to export")
+    expect_error(output$download_agree)
+    expect_error(output$download)
+    u <- text_of(output$`unc-unavailable`)
+    expect_match(u, "A calendar change does not correct this")
+    expect_false(grepl("skipped days", u))                            # was: advice to enter skipped days
+    # The fixed HYPNO cap is negative at a doubling time of 0.5 days: blocked before any scenario exists.
+    session$setInputs(Tp_e = 0.5, early_mode = "hypno", tol_early = 0)
+    expect_true(search()$blocked)                                     # was a "valid" empty result whose file the replay refused
+    expect_match(text_of(output$suggest_msg), "HYPNO schedule's early BED is not positive")
+    expect_error(scenario(), "Nothing to export")
+    # Control: Fowler's own values give a limit, a search and a file; an impossible threshold is a valid empty result.
+    session$setInputs(Tp_e = 2.5, early_mode = "reference", tol_early = 5)
+    expect_false(search()$blocked); expect_gt(nrow(suggestions()), 0)
+    session$setInputs(min_gain = 30)
+    expect_false(search()$blocked); expect_identical(nrow(suggestions()), 0L)
+    expect_null(attr(suggestions(), "reason"))
+    td <- unzip_to(output$download)
+    sc <- jsonlite::fromJSON(file.path(td, "scenario.json"))
+    expect_identical(nrow(rerun_scenario(sc)), 0L)                    # the valid empty search replays as empty
+  })
+})
+
+test_that("4.2 in the app: a typed comparison time the dates cannot give is named, and only what depends on it is withheld", {
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, modifyList(app_inputs, list(ref_auto_T = FALSE, ref_T = 48, m_range = c(25, 34))))
+    expect_true(search()$blocked)
+    expect_match(text_of(output$suggest_msg), "end on day 47, not day 48")   # was: "toxicity BED is not positive"
+    expect_match(text_of(output$suggest_msg), "Correct the overall time or the calendar")
+    expect_null(output$hypno_cap_note)                                # was an error on a missing value
+    expect_error(scenario(), "Nothing to export")
+    expect_true(is.finite(both()$bed_di[2]))                          # tumor values at the stated time are kept
+    # With the HYPNO early limit the comparison's own early exposure is not needed: the search runs, and the
+    # Uncertainty file replays to the values it holds (was: the replay refused the comparison calendar).
+    session$setInputs(early_mode = "hypno", min_gain = -2, `unc-tumor_crit` = "di", `unc-tox_source` = "fixed")
+    expect_false(search()$blocked)
+    td <- unzip_to(output$`unc-download`)
+    sc <- jsonlite::fromJSON(file.path(td, "scenario.json"))
+    csv <- utils::read.csv(file.path(td, "evaluated_regimen_summary.csv"))
+    expect_equal(c(csv$share_tox, csv$share_joint_both, csv$share_joint_selected), c(1, 0.31475, 0.68))
+    r <- rerun_uncertainty(sc, "summary")
+    expect_equal(c(r$share_tox, r$share_joint_both, r$share_joint_selected), c(1, 0.31475, 0.68))
+    # In reference mode the same typed time is refused by the page and by the replay alike.
+    sc$limits$early$mode <- "reference"
+    expect_error(rerun_uncertainty(sc, "summary"), "comparison's recorded calendar cannot give")
+  })
+})
+
+# --- 4.3: inputs a calculation does not use neither block it nor change its identity ---------------------
+
+test_that("4.3 in the app: with the trial-count fit, unused Fowler fields and another page's calendar leave the main list alone", {
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, app_inputs)
+    pts0 <- home_points(); sum0 <- home_rows(); id0 <- home_snapshot()$id
+    expect_identical(nrow(pts0), 9L)
+    same <- function(label) {
+      expect_identical(home_points(), pts0, label = label); expect_identical(home_rows(), sum0, label = label)
+      expect_identical(home_snapshot()$id, id0, label = label)
+      expect_identical(home_snapshot()$sc$early$calendar$fx_per_week, home_snapshot()$sc$calendar$fx_per_week, label = label)
+    }
+    session$setInputs(ab_e = NA); same("empty mucosal alpha/beta")     # was: the main list, card and Uncertainty were blocked
+    expect_true(is.finite(both()$bed_early[1]))
+    session$setInputs(ab_e = 12, alpha_e = 0.2, Tp_e = 4, Tk_e = 9); same("edited Fowler fields")   # was: a new ID
+    session$setInputs(fx_week = "6"); same("six-a-week candidates")    # was: a new ID, and 5 beside 6 in one file
+    session$setInputs(fx_week = "5", start_day = "6"); same("an invalid start day on Check a regimen")   # was: blocked
+    expect_error(params())                                            # the page that uses the calendar still refuses it
+    session$setInputs(start_day = "1", skip_days = "1"); same("an invalid skipped day")
+    expect_error(regimen())
+    # On Check a regimen a valid change of week does change the fitted early score.
+    session$setInputs(skip_days = "", m = 26, d = 2.25, auto_T = TRUE, fx_week = "5"); e5 <- both()$bed_early[1]
+    session$setInputs(fx_week = "6"); e6 <- both()$bed_early[1]
+    expect_equal(c(e5, e6), c(25.309518, 34.636785), tolerance = 1e-6)
+    # An early limit that does not apply no longer blanks the late value.
+    session$setInputs(fx_week = "5", early_mode = "fowler")
+    expect_match(text_of(output$late_limit_value), "Value now: 121\\.67")
+    expect_match(text_of(output$early_limit_value), "Not available")
+    # Back on Fowler's model the same empty field must be corrected.
+    session$setInputs(early_mode = "reference", early_model = "fowler", ab_e = NA)
+    expect_error(params(), "Enter a number")
+    expect_error(home_rows(), "Enter a number")
+    session$setInputs(ab_e = 10, alpha_e = 0.35, Tp_e = 2.5, Tk_e = 7)
+    expect_identical(nrow(home_points()), 69L)
+  })
+})

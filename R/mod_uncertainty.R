@@ -132,9 +132,14 @@ unc_server <- function(id, settings, oar_policy) {
     output$unavailable <- renderUI({
       why <- unavailable()
       if (is.null(why)) return(NULL)
+      # The remedy follows the reason (audit of 2026-12-24, item 4.2): only a date mismatch is corrected by
+      # the calendar. A baseline that is not positive under Fowler's model is a parameter matter.
+      dates <- grepl("needs the actual treatment dates", why, fixed = TRUE)
       div(class = "alert alert-danger", tags$strong("Toxicity shares are not available: "), why, ".",
-          "The tumor rows below are unaffected. Enter the missed treatment days as skipped days, or use the calendar's",
-          "overall time. No analysis file is offered until this is corrected.")
+          "The tumor rows below are unaffected.",
+          if (dates) "Enter the missed treatment days as skipped days, or use the calendar's overall time." else
+            "Check the early-toxicity parameters or choose another early limit. A calendar change does not correct this.",
+          "No analysis file is offered until this is corrected.")
     })
 
     output$refit_status <- renderUI({

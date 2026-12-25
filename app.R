@@ -143,6 +143,8 @@ reason_text <- function(reason, criterion = "either") {
     negative_reference_early = , negative_reference_late =
       c("The comparison regimen's toxicity BED is not positive, so a limit relative to it is not meaningful.",
         "Check the toxicity parameters or choose an absolute limit."),
+    invalid_early_cap = c("The fixed early-toxicity limit is not a positive, finite value with these parameters,",
+                          "so no early limit exists. Check the early-toxicity parameters or choose another early limit."),
     empty_dose_range = "No dose per fraction lies between the comparison dose per fraction and the highest dose searched.",
     fowler_params_changed = c("The Fowler tolerance zone applies only with Fowler's acute parameters",
                               "(the defaults: \u03b1/\u03b2 10 Gy, \u03b1 0.35/Gy, doubling time 2.5 d, onset day 7 elapsed).",
@@ -630,28 +632,38 @@ server <- function(input, output, session) {
   # never names a profile whose values are not the ones used (review 4.1).
   active_profile <- reactive(profile_matching(params()[TUMOR_FIELDS], REFIT_PROFILE$values))
 
-  params <- reactive({
-    list(alpha = checked("alpha"), ab = checked("ab"),
+  # Parameters are built from the ACTIVE inputs (audit of 2026-12-24, item 4.3). With the trial-count fit
+  # selected, the four Fowler fields are not used by any calculation, so they are neither validated (an
+  # empty hidden field used to block the main list, the card and Uncertainty) nor recorded as typed (an
+  # edit to an unused field used to change a file's ID): Fowler's own values stand in for them.
+  # params_core() uses the fixed Monday, five-a-week calendar and is what the main list reads, so another
+  # page's calendar entry can neither block the main list nor change its ID. params() adds the candidate
+  # calendar entered on Check a regimen, for the pages that use it.
+  params_core <- reactive({
+    fitted <- identical(input$early_model, "fitted")
+    fowler <- function(id, key = id) if (fitted) DEF[[key]] else checked(id)
+    p <- list(alpha = checked("alpha"), ab = checked("ab"),
          lambda_di = checked("lambda_di"), lambda_dd = checked("lambda_dd"),
          Tk = checked("Tk"), g = checked_or("g", 0),
-         ab_e = checked("ab_e"), alpha_e = checked("alpha_e"),
-         lambda_e = log(2) / checked("Tp_e"), Tk_e = checked("Tk_e"),
+         ab_e = fowler("ab_e"), alpha_e = fowler("alpha_e"),
+         lambda_e = if (fitted) DEF$lambda_e else log(2) / checked("Tp_e"), Tk_e = fowler("Tk_e"),
          clock_e = "elapsed", ab_l = checked("ab_l"),
          dd_mode = choice_or("dd_mode", "calibrated"),
          alpha_dd = if (identical(input$dd_mode, "fitted")) checked("alpha_dd") else NULL,
          c_over_alpha_dd = if (identical(input$dd_mode, "fitted")) checked("c_over_alpha_dd") else NULL,
-         g_dd = if (identical(input$dd_mode, "fitted")) checked("g_dd") else NULL) |> with_early_model()
-  })
-
-  # Research mode replaces the mucosal values with the fitted model's point values (posterior
-  # medians) and passes the candidate calendar for its repair term. Fowler mode is untouched.
-  with_early_model <- function(p) {
-    if (!identical(input$early_model, "fitted")) return(p)
+         g_dd = if (identical(input$dd_mode, "fitted")) checked("g_dd") else NULL)
+    if (!fitted) return(p)
     validate(need(isTRUE(EARLY_FIT$ok), paste0("The trial-count fit is not available: ", EARLY_FIT$reason, ".")))
+    fitted_early_params(p, EARLY_FIT, calendar = default_calendar())
+  })
+  params <- reactive({
+    p <- params_core()
     # The entered calendar, never a silent default (review of 2026-12-23, item 2.1): an invalid calendar
     # entry stops here with its own message.
-    fitted_early_params(p, EARLY_FIT, calendar = candidate_calendar(calendar()))
-  }
+    if (early_is_relative(p)) p$calendar_e <- candidate_calendar(calendar())
+    p
+  })
+  home_params <- params_core
 
   output$early_model_note <- renderUI({
     if (!identical(input$early_model, "fitted")) return(NULL)
@@ -1023,6 +1035,7 @@ server <- function(input, output, session) {
     e <- hypno_caps()$early
     r0 <- compute_all(rf$m, rf$d, rf$T, params(), anchor(), regimen_calendar(rf))$bed_early
     cap <- if (is.null(sr$cap)) r0 + checked("tol_early") else sr$cap
+    if (!is.finite(e) || !is.finite(cap)) return(NULL)     # nothing to compare (audit item 4.2: this branched on a missing value)
     u <- early_unit()
     helpText(sprintf(paste("For comparison, HYPNO's 55 Gy in 20 fractions has early BED %.1f %s,",
                            "which is %s the current early limit of %.1f %s."),
@@ -1063,12 +1076,29 @@ server <- function(input, output, session) {
       if (!is.null(oar_search())) list(oar = attr(oar_search(), "settings")))
   })
 
+  # The early limit's basis for an analysis with comparison rf: one decision for the limits text, both
+  # searches and their downloads (audit of 2026-12-24, item 4.2).
+  early_basis <- function(rf) early_limit_basis(params(), input$early_mode, rf,
+                                                tol = if (identical(input$early_mode, "reference")) checked("tol_early") else 0,
+                                                chemo = isTRUE(input$chemo), anchor = anchor())
+  no_limit <- function(b) {
+    s <- empty_suggestions()
+    attr(s, "reason") <- paste0("early_limit_", b$code)
+    attr(s, "reason_text") <- sprintf(paste("The early-toxicity limit is not available: %s. No search was run and no file is offered.",
+                                            "Tumor and late values on Check a regimen are unaffected.%s"), b$reason,
+                                      switch(b$code, missing_dates = " Correct the overall time or the calendar so that the dates give the stated time.",
+                                             invalid_baseline = " Check the early-toxicity parameters, or choose another early limit. A calendar change does not correct this.", ""))
+    s
+  }
+  empty_reason_text <- function(s, criterion) if (!is.null(attr(s, "reason_text"))) attr(s, "reason_text") else reason_text(attr(s, "reason"), criterion)
   search <- reactive({
     if (input$early_mode == "fowler" && !fowler_defaults()) {
       s <- empty_suggestions()
       attr(s, "reason") <- "fowler_params_changed"
       return(list(s = s, cap = NULL, blocked = TRUE))
     }
+    b <- early_basis(ref())
+    if (!b$usable) return(list(s = no_limit(b), cap = NULL, blocked = TRUE))
     args <- search_args()
     args$oar <- NULL
     args$oar_check <- oar_search()
@@ -1082,7 +1112,9 @@ server <- function(input, output, session) {
     p <- params(); ta <- tox_args()
     r0 <- compute_all(rf$m, rf$d, rf$T, p, anchor(), regimen_calendar(rf))
     u_e <- early_unit(); u_l <- bed_unit(p$ab_l)
-    early <- if (isTRUE(ta$fenwick)) "Fenwick 2008 boundary (cell-kill BED, depends on overall time)" else
+    eb <- early_basis(rf)
+    early <- if (!eb$usable) sprintf("not available (%s)", eb$reason) else
+      if (isTRUE(ta$fenwick)) "Fenwick 2008 boundary (cell-kill BED, depends on overall time)" else
       if (is.null(ta$early_cap)) sprintf("%.2f %s (comparison %.2f + %g)", r0$bed_early + ta$tol_early, u_e, r0$bed_early, ta$tol_early) else
       sprintf("%.2f %s (%s)", ta$early_cap, u_e, if (input$early_mode == "hypno") "HYPNO 55 Gy/20, fixed" else "Fowler zone lower edge, fixed")
     late <- if (is.null(ta$late_cap)) sprintf("%.2f %s (comparison %.2f + %g)", r0$bed_late + ta$tol_late, u_l, r0$bed_late, ta$tol_late) else
@@ -1121,13 +1153,13 @@ server <- function(input, output, session) {
               if (isTRUE(input$chemo)) ", with concurrent chemotherapy" else "")
     late_txt <- if (is.null(sr$late_cap)) "late BED at most the comparison's plus the allowed excess" else
       sprintf("late BED at most %.1f %s (HYPNO 55 Gy/20 fractions)", sr$late_cap, bed_unit(p$ab_l))
-    helpText(sprintf(paste("Searched: once-daily Mon-Fri regimens with a dose per fraction above the",
+    helpText(sprintf(paste("Searched: once-daily regimens on the candidate calendar (%s) with a dose per fraction above the",
                            "comparison's (multiples of %s Gy, up to %g Gy), %s, and %s. For each number",
                            "of fractions, the highest-ranked dose per fraction is listed; the ZIP download",
                            "also holds every qualifying regimen. Δ = regimen minus comparison. Rows above",
                            "%g Gy per fraction are above the largest fraction size among the published benchmark regimens (Check a regimen, All BED values).",
                            "The list depends strongly on the tumor repopulation settings (now %.2f Gy/day under DI)."),
-                     input$d_step, checked("d_max"), early_txt, late_txt, PRECEDENT_MAX_D,
+                     calendar_text(candidate_calendar(calendar())), input$d_step, checked("d_max"), early_txt, late_txt, PRECEDENT_MAX_D,
                      p$lambda_di / p$alpha))
   })
 
@@ -1158,7 +1190,7 @@ server <- function(input, output, session) {
     if (nrow(s) > 0) return(NULL)
     reason <- attr(s, "reason")
     msg <- function(...) div(class = "alert alert-info", ...)
-    if (!is.null(reason)) return(msg(reason_text(reason, input$criterion)))
+    if (!is.null(reason)) return(msg(empty_reason_text(s, input$criterion)))
     if (identical(input$criterion, "both"))
       return(msg(paste(
         "No regimen in the searched range meets the selected minimum tumor BED change under both models",
@@ -1229,10 +1261,12 @@ server <- function(input, output, session) {
       theme(axis.title = element_text(face = "bold"), legend.position = "top")
   })
 
+  # The screen's comparison, with ITS OWN calendar (audit of 2026-12-24, item 4.1). The calendar used
+  # to be dropped here, so the comparison's early exposure was computed on Monday, five fractions a
+  # week, whatever its dates were; a six-a-week comparison then had no evaluable trial-count exposure.
   agree_ref <- reactive({
-    if (!identical(input$agree_cmp, "hypno_test")) { r <- ref(); return(list(m = r$m, d = r$d, T = r$T)) }
-    r <- comparator_presets()$hypno_test
-    list(m = r$m, d = r$d, T = r$T)
+    r <- if (identical(input$agree_cmp, "hypno_test")) comparator_presets()$hypno_test else ref()
+    list(m = r$m, d = r$d, T = r$T, calendar = regimen_calendar(r))
   })
   agree_anchor <- reactive(fixed_anchor())
 
@@ -1243,7 +1277,11 @@ server <- function(input, output, session) {
                   "The Fowler limit needs Fowler's acute parameters. Restore them or choose another early limit."))
     rf <- agree_ref()
     validate(need(rf$m > 1, "The comparison needs at least 2 fractions."))
+    # The candidates' calendar is the one the custom search uses (audit item 4.1): it was omitted here,
+    # so this screen silently searched Monday, five fractions a week.
+    cal <- candidate_calendar(calendar())
     c(list(m_range = 1:(rf$m - 1), min_days_saved = checked("agree_days")), tox_args(),
+      list(calendar = list(fx_per_week = cal$fx_per_week, start_weekday = cal$start_weekday)),
       list(oar_check = oar_search()))
   })
   # The both-model screen's threshold: the global one unless explicitly overridden.
@@ -1258,6 +1296,8 @@ server <- function(input, output, session) {
   })
 
   agreement <- reactive({
+    b <- early_basis(agree_ref())
+    if (!b$usable) return(no_limit(b))
     do.call(agreement_regimens, c(list(p = params(), ref = agree_ref(), anchor = agree_anchor(),
                                        margin = agree_threshold()), agree_args()))
   })
@@ -1278,9 +1318,11 @@ server <- function(input, output, session) {
 
   output$agree_context <- renderUI({
     rf <- agree_ref()
-    context_strip(sprintf("Comparison: %s (%s). Allowed change: at least %g Gy under both models, and at least %s saved.",
-                          regimen_txt(rf),
+    context_strip(sprintf(paste("Comparison: %s on its own calendar (%s; %s). Candidates: %s, as in the custom search.",
+                                "Allowed change: at least %g Gy under both models, and at least %s saved."),
+                          regimen_txt(rf), calendar_text(regimen_calendar(rf)),
                           if (identical(input$agree_cmp, "hypno_test")) "override: HYPNO test arm" else "the global comparison",
+                          calendar_text(candidate_calendar(calendar())),
                           agree_threshold(), days_txt(checked("agree_days"))),
                   tags$br(), limits_text(rf))
   })
@@ -1290,7 +1332,7 @@ server <- function(input, output, session) {
     if (nrow(a) > 0) return(NULL)
     reason <- attr(a, "reason")
     div(class = "alert alert-info",
-        if (!is.null(reason)) reason_text(reason, "both") else
+        if (!is.null(reason)) empty_reason_text(a, "both") else
           paste("No regimen meets the allowed change under both models within the toxicity limits.",
                 "Try a more negative allowed change, fewer days saved, or another toxicity limit."))
   })
@@ -1319,6 +1361,8 @@ server <- function(input, output, session) {
   }, striped = TRUE, bordered = TRUE)
 
   scenario_agree <- reactive({
+    b <- early_basis(agree_ref())
+    validate(need(b$usable, paste0("Nothing to export: the early-toxicity limit is not available (", b$reason, ").")))
     args <- c(agree_args(), list(criterion = "both", rank_by = "worst", min_gain = agree_threshold()))
     args$oar_check <- NULL
     if (!is.null(oar_search())) args$oar <- attr(oar_search(), "settings")
@@ -1466,7 +1510,14 @@ server <- function(input, output, session) {
     helpText(if (identical(input$early_mode, "fenwick")) "Value: depends on each regimen's overall time (Fenwick boundary on cell-kill BED)." else
       if (is.na(e$threshold)) sprintf("Not available: %s.", e$reason) else sprintf("Value now: %.2f %s.", e$threshold, e$unit))
   })
-  output$late_limit_value <- renderUI(helpText(sprintf("Value now: %.2f %s.", limit_values()$late, bed_unit(params()$ab_l))))
+  # The late limit's value is computed by itself (audit item 4.3): an early limit that is not available
+  # used to blank this late value too.
+  output$late_limit_value <- renderUI({
+    rf <- ref(); p <- params()
+    late <- if (identical(choice_or("late_mode", "reference"), "hypno")) { h <- comparator_presets()$hypno_test; bed_late(h$m, h$d, p$ab_l) } else
+      bed_late(rf$m, rf$d, p$ab_l) + checked("tol_late")
+    helpText(sprintf("Value now: %.2f %s.", late, bed_unit(p$ab_l)))
+  })
 
   output$cisplatin_context <- renderUI({
     r <- regimen(); rf <- ref()
@@ -1643,10 +1694,10 @@ server <- function(input, output, session) {
   })
   observeEvent(input$home_m_reset, for (k in c("tumor", "early", "late"))
     updateNumericInput(session, paste0("home_m_", k), value = V4_MARGINS[[k]]))
-  home <- reactive(v4_regimens(params(), anchor(), margins = margins()))
+  home <- reactive(v4_regimens(home_params(), anchor(), margins = margins()))
   hypno_early <- reactive({
     hy <- comparator_presets()$hypno_test
-    compute_all(hy$m, hy$d, hy$T, params(), anchor(), regimen_calendar(hy))$bed_early
+    compute_all(hy$m, hy$d, hy$T, home_params(), anchor(), regimen_calendar(hy))$bed_early
   })
   data_support <- tumor_data_support()
   # One evaluated snapshot of the main list: inputs, draws (read once), points with support,
@@ -1658,8 +1709,8 @@ server <- function(input, output, session) {
     dr <- v4_draws()
     if (is.null(dr)) invalidateLater((V4_DRAWS_RETRY_SEC + 1) * 1000)
     mg <- home()$margins
-    r <- main_compute(params(), anchor(), dr, data_support$d_max, margins = mg)
-    sc <- main_scenario(params(), anchor(), dr, data_support, code = CODE_AT_LOAD, margins = mg)
+    r <- main_compute(home_params(), anchor(), dr, data_support$d_max, margins = mg)
+    sc <- main_scenario(home_params(), anchor(), dr, data_support, code = CODE_AT_LOAD, margins = mg)
     list(r = r, sc = sc, id = main_id(sc))
   })
   # Qualifying grid points with their refit support, and the summary rows.
@@ -1668,7 +1719,7 @@ server <- function(input, output, session) {
 
   # Lead and criteria in the units of the current alpha/beta values (review F02 of 2026-10-31).
   output$home_intro <- renderUI({
-    p <- params(); mg <- margins()
+    p <- home_params(); mg <- margins()
     u_t <- bed_unit(p$ab); u_e <- bed_unit(p$ab_e); u_l <- bed_unit(p$ab_l)
     tagList(
       p(class = "lead", sprintf(paste(
@@ -1687,7 +1738,7 @@ server <- function(input, output, session) {
   })
 
   output$home_settings <- renderUI({
-    p <- params(); d <- DEF
+    p <- home_params(); d <- DEF
     keys <- setdiff(intersect(names(d), names(p)), "clock_e")
     same <- isTRUE(all.equal(unlist(p[keys]), unlist(d[keys]), tolerance = 1e-9)) &&
       identical(p$clock_e, d$clock_e) && identical(p$dd_mode, "calibrated") &&
@@ -1709,7 +1760,7 @@ server <- function(input, output, session) {
   output$home_msg <- renderUI({
     h <- home(); s <- home_rows(); n <- nrow(s)
     # Same validity rule as the search: unavailable, or standard BED not positive (review F02).
-    us <- v4_usable_models(params(), anchor(), h$standard)
+    us <- v4_usable_models(home_params(), anchor(), h$standard)
     dd_note <- if (!us$dd_available)
       div(class = "alert alert-warning", "The DD model is not available with these settings, so only the DI model was used.")
     else if (!us$dd && us$di)
@@ -1728,7 +1779,7 @@ server <- function(input, output, session) {
   output$home_table <- renderDT({
     s <- home_rows()
     validate(need(nrow(s) > 0, ""))
-    p <- params()
+    p <- home_params()
     tbl <- data.frame(
       `Fractions` = s$m,
       `Dose per fraction (Gy)` = s$dose,
@@ -1762,7 +1813,7 @@ server <- function(input, output, session) {
   output$home_plot <- renderPlot({
     d <- v4_plot_data(home_points())
     validate(need(nrow(d) > 0, ""))
-    p <- params(); mg <- home()$margins
+    p <- home_params(); mg <- home()$margins
     lim <- v4_plot_limits(mg)
     # Narrow screens: every other fraction number on the axis, a two-row legend and a wrapped
     # caption, so nothing is cut off at phone width.
@@ -1797,7 +1848,7 @@ server <- function(input, output, session) {
         uiOutput("home_plot_caption"))
   })
   output$home_plot_caption <- renderUI({
-    p <- params()
+    p <- home_params()
     tags$p(class = "text-muted small v4-plot-caption",
            v4_plot_caption(c(bed_unit(p$ab), bed_unit(p$ab_e), bed_unit(p$ab_l)), margins()))
   })
@@ -1820,9 +1871,9 @@ server <- function(input, output, session) {
       tags$p(tags$b("Two tumor models."), "The calculator estimates tumor BED with two models of how the tumor",
              "regrows during treatment: one where regrowth starts at a fixed time (dose-independent, DI) and one",
              "where its start and speed depend on the dose given (dose-dependent, DD). A schedule is listed when",
-             "the tumor condition holds under at least one usable model.", v4_model_relation(params(), anchor()),
+             "the tumor condition holds under at least one usable model.", v4_model_relation(home_params(), anchor()),
              {
-               us <- v4_usable_models(params(), anchor(), home()$standard)
+               us <- v4_usable_models(home_params(), anchor(), home()$standard)
                if (us$di && us$dd) "Where only one model meets the condition, the other estimates a larger loss (see the DI / DD column)."
                else if (us$di) "The DD model gives no usable estimate with these settings, so every row is based on the DI model alone."
                else if (us$dd) "The DI model gives no usable estimate with these settings, so every row is based on the DD model alone."
@@ -1848,7 +1899,7 @@ server <- function(input, output, session) {
         "are under Settings and sources, Model and sources (menu)."),
         tags$br(), tags$em({
           x <- home_points(); x <- x[x$m == s$m[1], , drop = FALSE]
-          v4_range_example(x, params(), anchor(), home()$standard, home()$margins)
+          v4_range_example(x, home_params(), anchor(), home()$standard, home()$margins)
         })),
       tags$p(tags$b("Notes."), sprintf(paste(
         "\"Outside trial data\": above %.2f Gy per fraction, the largest fraction size in the trials the tumor",
@@ -1857,7 +1908,7 @@ server <- function(input, output, session) {
         "schedule and grade 3 or worse acute mucositis was observed in 190 of the 373 evaluable for early effects",
         "(50.9%%); weekly cisplatin was permitted and given to about 75%%. HYPNO compared 55 Gy in 20 fractions with",
         "66 Gy in 33 fractions given 6 a week (208 of 380 evaluable, 54.7%%), not with 35 × 2 Gy. The modeled BED is",
-        "not an observed toxicity rate."), data_support$d_max, hy, bed_unit(params()$ab_e)))))
+        "not an observed toxicity rate."), data_support$d_max, hy, bed_unit(home_params()$ab_e)))))
   })
 
   # Sensitivity of the main list (review of 2026-12-23, T3 and X1), shown with Details. Neither table
@@ -1871,7 +1922,7 @@ server <- function(input, output, session) {
     if (!isTRUE(input$home_details)) return(NULL)
     x <- home_points()
     if (nrow(x) == 0) return(NULL)
-    p <- params(); h <- home()
+    p <- home_params(); h <- home()
     sens <- tryCatch(v4_ab_sensitivity(p, anchor(), margins = h$margins), error = function(e) NULL)
     lt <- v4_late_scenario_counts(x, ab_l = p$ab_l, margins = h$margins)
     ab_tab <- if (!is.null(sens)) {
@@ -1990,7 +2041,7 @@ server <- function(input, output, session) {
     sel <- home_selected()
     if (is.null(sel)) return(NULL)
     s <- sel$s; x <- sel$x
-    h <- home(); r0 <- h$standard; p <- params()
+    h <- home(); r0 <- h$standard; p <- home_params()
     u_t <- bed_unit(p$ab); u_e <- bed_unit(p$ab_e); u_l <- bed_unit(p$ab_l)
     doses <- sprintf("%.2f", x$d)
     card(

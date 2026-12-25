@@ -257,41 +257,63 @@ calendar_problem <- function(r, p, what = "regimen") {
 early_limit_eval <- function(p, mode, r, ref, tol = 0, chemo = FALSE, anchor = default_anchor()) {
   eps <- 1e-9
   relative <- early_is_relative(p)
+  b <- early_limit_basis(p, mode, ref, tol, chemo, anchor)
   out <- list(model = if (relative) "fitted" else "fowler", mode = mode, quantity = "early BED", unit = bed_unit(p$ab_e),
-              value = NA_real_, baseline = NA_real_, threshold = NA_real_, eligible = FALSE,
+              value = NA_real_, baseline = b$baseline, threshold = NA_real_, eligible = FALSE,
               status = "not evaluable", reason = "")
   stop_at <- function(status, reason) { out$status <- status; out$reason <- reason; out }
-  early_of <- function(x) compute_all(x$m, x$d, x$T, p, anchor, regimen_calendar(x))$bed_early
-  usable <- function(v) is.finite(v) && (relative || v > 0)
   if (identical(mode, "fenwick")) {
     out$quantity <- "cell-kill BED (Fenwick, no time term)"; out$unit <- "Gy₁₀"
     out$value <- fenwick_cell_kill(r$m, r$d); out$threshold <- fenwick_limit(r$T)
     if (is.na(out$threshold))
       return(stop_at("not applicable", sprintf("the Fenwick boundary is defined up to %g days", FENWICK$t_max)))
   } else {
-    out$value <- early_of(r)
-    if (identical(mode, "fowler")) {
-      if (relative) return(stop_at("not applicable", "the Fowler zone belongs to Fowler's model, not to the trial-count fit"))
-      if (!isTRUE(all.equal(c(p$ab_e, p$alpha_e, p$lambda_e, p$Tk_e), c(10, 0.35, log(2) / 2.5, 7))))
-        return(stop_at("not applicable", "the Fowler zone applies only with Fowler's acute values (α/β 10 Gy, α 0.35 per Gy, doubling time 2.5 days, onset day 7), which have been changed"))
-      out$threshold <- fowler_zone(chemo)[1]
-    } else {
-      base <- if (identical(mode, "hypno")) comparator_presets()$hypno_test else ref
-      what <- if (identical(mode, "hypno")) "HYPNO schedule" else "comparison"
-      why <- calendar_problem(base, p, what)
-      if (!is.null(why)) return(stop_at("not evaluable", why))
-      out$baseline <- early_of(base)
-      if (!usable(out$baseline))
-        return(stop_at("not evaluable", sprintf("the %s's early BED is not positive, so it cannot serve as a limit", what)))
-      out$threshold <- out$baseline + if (identical(mode, "reference")) tol else 0
-    }
+    out$value <- compute_all(r$m, r$d, r$T, p, anchor, regimen_calendar(r))$bed_early
+    if (!b$usable) return(stop_at(if (identical(b$code, "incompatible_model")) "not applicable" else "not evaluable", b$reason))
+    out$threshold <- b$cap
     why <- calendar_problem(r, p)
     if (!is.null(why)) return(stop_at("not evaluable", why))
-    if (!usable(out$value)) return(stop_at("not evaluable", "the regimen's early BED is not positive"))
+    if (!(is.finite(out$value) && (relative || out$value > 0))) return(stop_at("not evaluable", "the regimen's early BED is not positive"))
   }
   out$eligible <- TRUE
   out$status <- if (out$value <= out$threshold + eps) "within" else "exceeds"
   out
+}
+
+# Whether an early limit EXISTS for a comparison, decided once (audit of 2026-12-24, item 4.2). The
+# report card, the limits text, both searches, their downloads and the replay read this, so a limit is
+# never built from an invalid baseline in one place and refused in another. The baseline is judged
+# BEFORE any allowance is added: a Fowler baseline of -1.82 with an allowance of 10 is no limit, not a
+# limit of +8.18. Returns list(mode, usable, code, reason, baseline, tol, cap, unit); code is "ok",
+#   "incompatible_model"  the Fowler zone with the trial-count fit or with changed Fowler values,
+#   "missing_dates"       the trial-count fit needs treatment dates the baseline's calendar cannot give,
+#   "invalid_baseline"    the baseline's early BED is not a positive number under Fowler's model.
+# The Fenwick boundary has no baseline (its limit depends on each regimen's overall time): usable, cap NA.
+early_limit_basis <- function(p, mode, ref, tol = 0, chemo = FALSE, anchor = default_anchor()) {
+  relative <- early_is_relative(p)
+  out <- list(mode = mode, usable = FALSE, code = "", reason = "", baseline = NA_real_, tol = 0, cap = NA_real_,
+              unit = bed_unit(p$ab_e))
+  no <- function(code, reason) { out$code <- code; out$reason <- reason; out }
+  yes <- function() { out$usable <- TRUE; out$code <- "ok"; out }
+  if (identical(mode, "fenwick")) { out$unit <- "Gy₁₀"; return(yes()) }
+  if (identical(mode, "fowler")) {
+    if (relative) return(no("incompatible_model", "the Fowler zone belongs to Fowler's model, not to the trial-count fit"))
+    if (!isTRUE(all.equal(c(p$ab_e, p$alpha_e, p$lambda_e, p$Tk_e), c(10, 0.35, log(2) / 2.5, 7))))
+      return(no("incompatible_model", "the Fowler zone applies only with Fowler's acute values (α/β 10 Gy, α 0.35 per Gy, doubling time 2.5 days, onset day 7), which have been changed"))
+    out$cap <- fowler_zone(chemo)[1]
+    return(yes())
+  }
+  if (!mode %in% c("hypno", "reference")) stop("unknown early limit: ", mode)
+  base <- if (identical(mode, "hypno")) comparator_presets()$hypno_test else ref
+  what <- if (identical(mode, "hypno")) "HYPNO schedule" else "comparison"
+  why <- calendar_problem(base, p, what)
+  if (!is.null(why)) return(no("missing_dates", why))
+  out$baseline <- compute_all(base$m, base$d, base$T, p, anchor, regimen_calendar(base))$bed_early
+  if (!(is.finite(out$baseline) && (relative || out$baseline > 0)))
+    return(no("invalid_baseline", sprintf("the %s's early BED is not positive, so it cannot serve as a limit", what)))
+  out$tol <- if (identical(mode, "reference")) tol else 0
+  out$cap <- out$baseline + out$tol
+  yes()
 }
 
 # The text of an early_limit_eval() result for the report card.
@@ -441,6 +463,11 @@ suggest_regimens <- function(p, ref, anchor = default_anchor(), m_range = 5:34,
     return(blocked("negative_reference_early"))
   if (is.null(late_cap) && !(is.finite(r0$bed_late) && r0$bed_late > 0))
     return(blocked("negative_reference_late"))
+  # A fixed early cap is a limit only if it is one (audit of 2026-12-24, item 4.2): a cap that is not
+  # finite, or not positive under Fowler's model, used to give a "valid" empty search whose own file
+  # the replay then refused.
+  if (!fenwick && !is.null(early_cap) && !(length(early_cap) == 1 && is.finite(early_cap) && (relative || early_cap > 0)))
+    return(blocked("invalid_early_cap"))
   cap_early <- if (is.null(early_cap)) r0$bed_early + tol_early else early_cap
   cap_late <- if (is.null(late_cap)) r0$bed_late + tol_late else late_cap
 
