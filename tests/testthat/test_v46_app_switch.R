@@ -117,10 +117,10 @@ test_that("the shared banner and Model settings name the active early model and 
     expect_null(output$early_fit_values)
     session$setInputs(early_model = "fitted", ab_e = 50, Tk_e = 30, Tp_e = 10)    # hidden Fowler fields, edited anyway
     b <- as.character(output$banner$html)
-    expect_match(b, sprintf("trial-count fit (research model %s; mucosal α/β %.2f Gy", FIT6$model_id, FIT6$point$ab_e), fixed = TRUE)
+    expect_match(b, sprintf("trial-count fit (research model %s; estimated, posterior medians: mucosal α/β %.2f Gy", FIT6$model_id, FIT6$point$ab_e), fixed = TRUE)   # 4.8.1: only two values are medians
     expect_false(grepl("Fowler 2003 values", b, fixed = TRUE))
-    expect_match(b, "posterior medians)\\.")
-    expect_false(grepl("medians)\\s+\\.", b))                                  # no stray space before the period
+    expect_match(b, "repair half-time)\\.")
+    expect_false(grepl("half-time)\\s+\\.", b))                                  # no stray space before the period
     v <- as.character(output$early_fit_values$html)
     expect_match(v, sprintf("Mucosal α/β: %.4f Gy", FIT6$point$ab_e), fixed = TRUE)
     expect_match(v, "cannot be edited here", fixed = TRUE)
@@ -177,7 +177,7 @@ test_that("a research-mode main export records the model and replays exactly; an
     fit <- load_early_fit()
     p <- fitted_early_params(modifyList(default_params(), startup_profile()$values), fit)
     a <- default_anchor(); dom <- tumor_data_support()
-    sc <- main_scenario(p, a, NULL, dom); r <- main_compute(p, a, NULL, dom$d_max)
+    sc <- main_scenario(p, a, NULL, dom); r <- main_compute(p, a, NULL, dom)
     expect_identical(sc$early$model_id, fit$model_id)
     zf <- tempfile(fileext = ".zip"); id <- write_main_zip(zf, sc, r)
     back <- unzip_main6(zf)$sc

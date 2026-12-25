@@ -135,7 +135,7 @@ test_that("exact replay needs the exported ID; an intentional edit is a new anal
   withr::with_dir(app_abs, {
     p <- default_params(); a <- default_anchor(); dom <- tumor_data_support()
     dr <- list(di = load_draws("di"), dd = load_draws("dd"))
-    sc <- main_scenario(p, a, dr, dom); r <- main_compute(p, a, dr, dom$d_max)
+    sc <- main_scenario(p, a, dr, dom); r <- main_compute(p, a, dr, dom)
     zf <- tempfile(fileext = ".zip"); id <- write_main_zip(zf, sc, r)
     back <- unzip_main(zf)$sc
     expect_equal(nrow(main_rerun(back)$points), 60)                     # intact file replays

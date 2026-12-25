@@ -43,8 +43,9 @@ unc_ui <- function(id) {
                "α is small, so these slopes are shallow; a small aggregate α may reflect patient-to-patient variation,",
                "mixed endpoints and the model's form. The control rate is your input, at an endpoint and follow-up time you",
                "assume and that both regimens share; its uncertainty is not included, and the refit's main trials did not use",
-               "concurrent chemotherapy. The last row shows what the tumor threshold itself would mean at this control rate,",
-               "if a regimen sat exactly on it. It explains the size of the margin and is not a prediction for the evaluated",
+               "concurrent chemotherapy. The last row is hypothetical: what the tumor threshold itself would mean at this control",
+               "rate if a regimen sat exactly on it, under every draw's α and whatever the evaluated regimen does (a threshold",
+               "of zero means no change). It explains the size of the margin and is not a prediction for the evaluated",
                "regimen. None of these rows is a forecast for a patient.")),
     div(style = "overflow-x:auto;", tableOutput(ns("tcp"))),
     h5("Search within the toxicity limits"),
@@ -118,7 +119,7 @@ unc_server <- function(id, settings, oar_policy) {
       attr(regs, "calendar") <- regimen_calendar(r)           # the evaluated regimen's own dates (review R3)
       td <- tumor_deltas(regs, s$ref, draws()$di, draws()$dd)
       tox <- toxicity_ok_draws(regs, s$ref, tx_all(), limits(), if (is.null(oar_fun())) NULL else oar_fun()(regs, tx_all()))
-      list(td = td, tox = tox, sum = summarize_draws(regs, td, tox, s$threshold))
+      list(td = td, tox = tox, sum = add_range_flags(summarize_draws(regs, td, tox, s$threshold), s$ref))
     })
     # Why the toxicity part cannot be evaluated, or NULL (review of 2026-12-23, item 2.1): with the
     # trial-count fit, a regimen or comparison whose calendar does not give its stated overall time.
@@ -151,10 +152,13 @@ unc_server <- function(id, settings, oar_policy) {
                         "the trial publications. The DI refit is informed by the data (daily repopulation loss λ/α, 95%%",
                         "%.2f-%.2f Gy/day at each draw's α/β). DD's rate was fitted for each DI draw after calibration at",
                         "35 × 2 Gy in 47 days, with a soft preference for repopulation onset at or after day 7, so DD is not",
-                        "an independent check of DI. Tumor α/β is not informed by these data (posterior close to prior).",
+                        "an independent check of DI. %s",
                         "The fit treats reported control rates, mostly Kaplan-Meier estimates, as counts (an approximation).",
                         "The trial data cover %g-%g Gy per fraction; larger fractions are extrapolations. See Settings and sources."),
-                  sup$n_arms, sup$n_studies, sup$file, la[1], la[2], sup$d_min, sup$d_max))
+                  sup$n_arms, sup$n_studies, sup$file, la[1], la[2],
+                  if (identical(input$variant, "paper_restrictions")) "In this variant the tumor α/β is fixed at 10 Gy and is not estimated." else
+                    "Tumor α/β is not informed by these data (posterior close to prior).",
+                  sup$d_min, sup$d_max))
     })
 
     output$context <- renderUI({
@@ -308,16 +312,15 @@ unc_server <- function(id, settings, oar_policy) {
                  `Within toxicity limits` = share_count(f$share_tox),
                  `Both models ≥ threshold and within limits` = fmt_share(f$share_joint),
                  `Draws evaluable under both models` = sprintf("%d of %d", f$n_valid_both, f$n_draws),
-                 `Outside the tumor data's dose per fraction` = paste0(ifelse(f$outside_data, sprintf("dose per fraction (data %g-%g Gy)", tumor_data_support()$d_min, tumor_data_support()$d_max), ""),
-                                                                      ifelse(f$outside_data & f$outside_time, "; ", ""),
-                                                                      ifelse(f$outside_time, sprintf("overall time (data %g-%g days)", tumor_data_support()$T_min, tumor_data_support()$T_max), "")),
+                 `Outside the tumor data's dose per fraction` = tumor_range_label(data.frame(outside_dose = f$outside_data, outside_time = f$outside_time,
+                                                                                             ref_outside_dose = f$ref_outside_dose, ref_outside_time = f$ref_outside_time)),
                  check.names = FALSE) |>
         stats::setNames(c("Row", "Fractions", "Gy per fraction", "Days", "Days saved",
                           sprintf("ΔDI median (80%% range), %s", draws_bed_unit(draws()$di)),
                           sprintf("ΔDD median (80%% range), %s", draws_bed_unit(draws()$di)),
                           "Ranking score (all draws)", "Tumor threshold met (share of draws): DI / DD / both",
                           "Within toxicity limits", "Both models ≥ threshold and within limits",
-                          "Draws evaluable under both models", "Outside the tumor data"))
+                          "Draws evaluable under both models", RANGE_HEADER))
     }, striped = TRUE, bordered = TRUE)
 
     output$download <- downloadHandler(

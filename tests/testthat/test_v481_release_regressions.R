@@ -601,8 +601,8 @@ test_that("5.2 in the app: an executed search with no grid is exported and repla
 # the test did not just write itself.
 clean_rerun <- function(td, tail) {
   rd <- readLines(file.path(td, "README.txt"))
-  src <- rd[grepl("^  (for \\(f in|  source\\()", rd)]
-  expect_length(src, 2L)
+  src <- rd[grepl("^  for \\(f in", rd)]
+  expect_length(src, 1L)
   js <- gsub("\\\\", "/", file.path(td, "scenario.json"))
   script <- tempfile(fileext = ".R")
   writeLines(c(src, sprintf("sc <- jsonlite::fromJSON('%s', simplifyVector = TRUE)", js), tail), script)
@@ -697,3 +697,153 @@ test_that("5.4: uncertainty files replay untouched with 0, 1 and 2 skipped days,
     expect_error(rerun_uncertainty(noid, "summary"), "has no scenario ID")
   })
 })
+
+# --- 6.1: dose and time are flagged for both arms, on every page and in every file ----------------------
+
+test_that("6.1 helper: inclusive bounds 1.15-2.55 Gy and 12-54 days, for the regimen and the comparison", in_app({
+  sup <- tumor_data_support()
+  expect_equal(unlist(sup[c("d_min", "d_max", "T_min", "T_max")]), c(d_min = 1.15, d_max = 2.55, T_min = 12, T_max = 54))
+  f <- tumor_range_flags(c(1.14, 1.15, 2.55, 2.56, 2, 2), c(30, 30, 30, 30, 11, 12), list(d = 2, T = 47))
+  expect_identical(f$outside_dose, c(TRUE, FALSE, FALSE, TRUE, FALSE, FALSE))
+  expect_identical(f$outside_time, c(FALSE, FALSE, FALSE, FALSE, TRUE, FALSE))
+  expect_identical(tumor_range_flags(2, c(54, 55), NULL)$outside_time, c(FALSE, TRUE))
+  expect_false(any(f$ref_outside_dose | f$ref_outside_time))
+  expect_identical(f$outside_observed_range, c(TRUE, FALSE, FALSE, TRUE, TRUE, FALSE))
+  g <- tumor_range_flags(2.4, 25, list(d = 2, T = 55))                 # only the comparison's time is outside
+  expect_identical(unlist(g[1, ]), c(outside_dose = FALSE, outside_time = FALSE, ref_outside_dose = FALSE, ref_outside_time = TRUE, outside_observed_range = TRUE))
+  expect_identical(tumor_range_label(g), "comparison overall time")
+  expect_identical(tumor_range_label(tumor_range_flags(2.6, 11, list(d = 1.1, T = 47))), "dose per fraction; overall time; comparison dose per fraction")
+  expect_identical(tumor_range_label(tumor_range_flags(2, 30, list(d = 2, T = 47))), "")
+}))
+
+test_that("6.1 in the app: the custom list, its files and replay flag an overall time below the data", {
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, modifyList(fowler_inputs, list(ref_m = 10, ref_d = 2, ref_auto_T = TRUE, m = 9, d = 2.35, m_range = c(9, 9),
+      criterion = "both", rank_by = "worst", min_gain = -5, d_max = 2.5, min_days = 1, tol_early = 5, tol_late = 5)))
+    s <- suggestions()
+    expect_identical(c(s$m, s$T), c(9, 11)); expect_equal(s$d, 2.35)
+    expect_true(s$outside_time && !s$outside_dose && s$outside_observed_range)
+    expect_identical(pretty_suggestions()[[RANGE_HEADER]], "overall time")          # was a blank "Outside the tumor data" cell
+    td <- unzip_to(output$download)
+    csv <- utils::read.csv(file.path(td, "results.csv")); all_q <- utils::read.csv(file.path(td, "all_qualifying.csv"))
+    expect_true(all(c("outside_dose", "outside_time", "ref_outside_dose", "ref_outside_time", "outside_observed_range") %in% names(csv)))
+    expect_true(csv$outside_time); expect_true(all(all_q$outside_time))             # were absent from both files
+    sc <- jsonlite::fromJSON(file.path(td, "scenario.json"))
+    expect_equal(c(sc$tumor_data_range$dose_per_fraction_gy, sc$tumor_data_range$overall_time_days), c(1.15, 2.55, 12, 54))
+    back <- rerun_scenario(sc)
+    expect_identical(back$outside_time, csv$outside_time); expect_identical(names(back), names(csv))
+    expect_match(text_of(output$banner), "11 days is outside the tumor data")
+    # The comparison is checked too: 20 x 2.4 Gy in 26 days against a custom 35 x 2 Gy in 55 days.
+    session$setInputs(ref_m = 35, ref_auto_T = FALSE, ref_T = 55, m = 20, d = 2.4, auto_T = TRUE, m_range = c(20, 20))
+    expect_match(text_of(output$banner), "comparison: 55 days is outside the tumor data")     # was: no warning
+    expect_match(text_of(output$report_notes), "comparison: 55 days is outside the tumor data")
+    expect_false(grepl("Gy per fraction is outside", text_of(output$banner)))
+    u <- unzip_to(output$`unc-download`)
+    usum <- utils::read.csv(file.path(u, "evaluated_regimen_summary.csv"))
+    expect_true(usum$ref_outside_time && !usum$outside_time && !usum$outside_dose && usum$outside_observed_range)
+    usc <- jsonlite::fromJSON(file.path(u, "scenario.json"))
+    expect_true(rerun_uncertainty(usc, "summary")$ref_outside_time)
+    expect_equal(usc$tumor_data_range$overall_time_days, c(12, 54))
+  })
+})
+
+test_that("6.1 main list: two-sided dose and time flags per point; unchanged at the default limits", in_app({
+  sup <- tumor_data_support()
+  r <- main_compute(refit_p, default_anchor(), NULL, sup)
+  expect_identical(nrow(r$points), 69L)
+  expect_identical(sum(r$points$outside_dose), 27L); expect_identical(sum(r$points$outside_time), 0L)
+  old <- main_compute(refit_p, default_anchor(), NULL, sup$d_max)
+  expect_identical(r$summary$notes, old$summary$notes)                 # no default note moves
+  wide <- main_compute(refit_p, default_anchor(), NULL, sup, margins = modifyList(V4_MARGINS, list(tumor = 10)))
+  expect_identical(nrow(wide$points), 147L); expect_identical(sum(wide$points$T < 12), 14L)
+  expect_identical(sum(wide$points$outside_time), 14L)                 # were not flagged anywhere
+  short <- wide$summary[wide$summary$T < 12, ]
+  expect_true(nrow(short) > 0 && all(grepl("overall time outside trial data (12-54 days)", short$notes, fixed = TRUE)) && all(short$outside_time))
+  expect_false(any(grepl("overall time outside", wide$summary$notes[wide$summary$T >= 12])))
+}))
+
+# --- 6.2: the tumor alpha/beta sensitivity describes what ran -------------------------------------------
+
+test_that("6.2: counts are computed, an uncalibrated DD is 'not available', and a direct DD still moves with alpha/beta", in_app({
+  b <- v4_ab_sensitivity(fitted_p)
+  expect_identical(b$table$n_pairs, c(9L, 11L, 11L, 11L)); expect_true(all(b$table$n_lost == 0)); expect_length(b$survive_all, 9L)
+  expect_true(all(b$table$d_max == 2.25))                              # higher alpha/beta removes no large fraction here
+  z <- v4_ab_sensitivity(modifyList(refit_p, list(lambda_dd = 0.08)))$table
+  expect_identical(z$dd_status, c("ok", "ok", "infeasible", "infeasible"))
+  expect_equal(z$c_over_alpha[1:2], c(4.280, 0.639), tolerance = 2e-3)
+  expect_identical(z$n_pairs[3:4], c(67L, 66L))
+  txt <- mapply(v4_models_text, z$n_both, z$n_di_only, z$n_dd_only, z$dd_available)
+  expect_identical(unname(txt[3:4]), c("67 listed by DI; DD not available", "66 listed by DI; DD not available"))   # was "0 / 67 / 0": "DI only"
+  expect_match(v4_dd_state_text("infeasible", NA), "not available: the calibration has no solution")
+  expect_match(v4_dd_state_text("ok", 68.36237), "C/α 68.36 Gy")
+  # A DD model entered directly keeps its constants, and its result still changes with the tumor alpha/beta.
+  direct <- modifyList(refit_p, list(dd_mode = "fitted", alpha_dd = refit_p$alpha, c_over_alpha_dd = dd_setup(refit_p, default_anchor())$c_over_alpha, g_dd = refit_p$g))
+  ddd <- vapply(c(7, 10, 15), function(ab) { q <- modifyList(direct, list(ab = ab))
+    compute_all(20, 2.75, 26, q, default_anchor())$bed_dd - compute_all(35, 2, 47, q, default_anchor())$bed_dd }, 0)
+  expect_equal(ddd, c(-2.244, -2.626, -4.105), tolerance = 1e-3)
+}))
+
+test_that("6.2 in the app: the Details text states computed counts and drops the two unsupported claims", {
+  shiny::testServer(app_abs, {
+    do.call(session$setInputs, modifyList(app_inputs, list(home_details = TRUE)))
+    t1 <- text_of(output$home_sensitivity)
+    expect_false(grepl("Higher values remove the largest fractions", t1))          # false under the trial-count fit
+    expect_false(grepl("inside published confidence ranges", t1))
+    expect_match(t1, "0 to 0 doses are no longer listed and 2 to 2 are newly listed; 9 of the 9 doses listed now stay listed")
+    expect_match(t1, "Only the tumor α/β changes")
+    session$setInputs(early_model = "fowler", lambda_dd = 0.08)
+    t2 <- text_of(output$home_sensitivity)
+    expect_match(t2, "listed by DI; DD not available"); expect_match(t2, "the calibration has no solution")
+    session$setInputs(lambda_dd = app_inputs$lambda_dd, alpha = NA)
+    expect_error(output$home_sensitivity)                              # an invalid setting is an error, never a table of zeros
+  })
+})
+
+# --- 6.3: the threshold illustration and the late labels say what they are -------------------------------
+
+test_that("6.3: a zero threshold is shown as no change; the third late row is named for its two differences", in_app({
+  regs <- data.frame(m = 20, d = 2.75, T = 26)
+  td <- tumor_deltas(regs, STD, di, dd)
+  for (mg in c(-5, 0, 5)) {
+    cc <- conditional_control(td, di$alpha, dd$alpha, 70, mg)
+    expect_identical(nrow(cc), 3L, label = paste("margin", mg))        # at 0 the row was dropped, and the page described the DD row as the margin
+    expect_match(cc$row[3], "Hypothetical illustration of the margin")
+    if (mg == 0) expect_equal(unlist(cc[3, c("change_q10", "change_median", "change_q90")], use.names = FALSE), c(0, 0, 0))
+    if (mg < 0) expect_lt(cc$change_median[3], 0)
+    if (mg > 0) expect_gt(cc$change_median[3], 0)
+  }
+  expect_identical(nrow(conditional_control(td, di$alpha, dd$alpha, 70, NULL)), 2L)
+  expect_error(conditional_control(td, di$alpha, dd$alpha, 100, -5), "between 1% and 99%")
+  ls <- late_scenarios(list(m = 20, d = 2.75, T = 26), STD, ab_l = 2)
+  expect_identical(ls$scenario[3], "α/β 3 Gy plus a time term (shorter course, less late tolerance)")
+  expect_identical(ls$b, c(2, LATE_SCENARIO_LOW_AB, 3, LATE_SCENARIO_LOW_AB))
+  expect_equal(ls$delta_eqd2[c(1, 3)], c(-4.6875, -0.6600), tolerance = 1e-4)
+}))
+
+# --- 6.3 (5) and versions: the Details tables are in the file and replay; the rule versions moved ---------
+
+test_that("6.3: the main ZIP holds both sensitivity tables at full precision, and the replay recomputes them", in_app({
+  sup <- tumor_data_support()
+  r <- main_compute(refit_p, default_anchor(), NULL, sup)
+  expect_identical(r$sensitivity$tumor_ab$n_pairs, c(69L, 68L, 67L, 66L))
+  expect_identical(r$sensitivity$late$n_above_fixed, c(0L, 10L, 2L, 38L)); expect_identical(r$sensitivity$late$n_above_allowance, c(0L, 19L, 2L, 45L))
+  sc <- main_scenario(refit_p, default_anchor(), NULL, sup)
+  zf <- tempfile(fileext = ".zip"); write_main_zip(zf, sc, r); td <- unzip_to(zf)
+  expect_true(all(file.exists(file.path(td, c("sensitivity_tumor_ab.csv", "sensitivity_late.csv")))))   # were on the page only
+  back <- main_rerun(jsonlite::fromJSON(file.path(td, "scenario.json"), simplifyVector = TRUE))
+  ab <- utils::read.csv(file.path(td, "sensitivity_tumor_ab.csv"))
+  expect_equal(back$sensitivity$tumor_ab$c_over_alpha, ab$c_over_alpha, tolerance = 1e-12)
+  expect_equal(ab$c_over_alpha, c(68.36237, 64.60884, 63.72964, 60.02342), tolerance = 1e-6)
+  expect_equal(back$sensitivity$late$delta_max, utils::read.csv(file.path(td, "sensitivity_late.csv"))$delta_max, tolerance = 1e-12)
+  expect_null(main_compute(refit_p, default_anchor(), NULL, sup$d_max)$sensitivity)     # the earlier rule set is unchanged
+}))
+
+test_that("versions: app 4.8.1, organ and uncertainty rules 3.4; a 3.3 uncertainty file is refused with the reason", in_app({
+  expect_identical(c(APP_VERSION, OAR_VERSION, UNCERTAINTY_VERSION), c("4.8.1", "3.4", "3.4"))
+  expect_identical(c(EQUATION_VERSION, SELECTION_VERSION, MAIN_ANALYSIS_VERSION), c("3.0", "2.6", "1.0"))   # unchanged on purpose
+  expect_true(all(c("3.1", "3.2", "3.3", "3.4") %in% OAR_REPLAYABLE_VERSIONS))
+  expect_error(validate_uncertainty_scenario(list(analysis = "uncertainty", uncertainty_version = "3.3")), "first draw's limit")
+  expect_match(early_model_text(fitted_p), "fixed assumptions: onset day 7 and 3.2-hour repair half-time")
+  expect_match(early_model_text(modifyList(refit_p, list(alpha_e = 0.3))), "Fowler form, edited parameters")
+  expect_match(early_model_text(refit_p), "Fowler 2003 values")
+}))

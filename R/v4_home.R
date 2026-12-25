@@ -75,6 +75,7 @@ v4_ab_sensitivity <- function(p, anchor = default_anchor(), abs = V4_TUMOR_AB_SC
                n_lost = length(lost), n_added = length(added), n_both = sum(r$rows$qual_di & r$rows$qual_dd),
                n_di_only = sum(r$rows$qual_di & !r$rows$qual_dd), n_dd_only = sum(!r$rows$qual_di & r$rows$qual_dd),
                c_over_alpha = if (is.null(r$c_over_alpha)) NA_real_ else r$c_over_alpha,
+               dd_status = r$status, dd_available = r$status %in% c("ok", "fitted"),
                lost = fmt_keys(ref, lost), added = fmt_keys(r, added), stringsAsFactors = FALSE)
   }))
   pairs <- do.call(rbind, lapply(runs, function(r) if (nrow(r$rows) == 0) NULL else
@@ -83,6 +84,18 @@ v4_ab_sensitivity <- function(p, anchor = default_anchor(), abs = V4_TUMOR_AB_SC
   list(table = tab, pairs = pairs, base = base, recalibrated = !identical(p$dd_mode, "fitted"),
        survive_all = Reduce(intersect, lapply(runs, `[[`, "key")))
 }
+
+# The DD column of the sensitivity table: what the DD model's state was at that tumor alpha/beta (audit of
+# 2026-12-24, item 6.2). A DD model that could not be calibrated tested nothing, so its doses are "listed
+# by DI, DD not available", never "DI only" (which would read as a DD threshold that failed).
+v4_dd_state_text <- function(status, c_over_alpha) switch(status,
+  ok = sprintf("calibrated at the anchor (C/α %.2f Gy)", c_over_alpha),
+  fitted = "entered directly (its own constants, not recalibrated)",
+  no_repopulation = "no repopulation term in use",
+  infeasible = "not available: the calibration has no solution at this α/β",
+  paste("not available:", status))
+v4_models_text <- function(n_both, n_di_only, n_dd_only, dd_available)
+  if (dd_available) sprintf("%d / %d / %d", n_both, n_di_only, n_dd_only) else sprintf("%d listed by DI; DD not available", n_both + n_di_only + n_dd_only)
 
 # The late scenarios of late_scenarios() counted over the main list (review of 2026-12-23, X1). Two
 # different questions are counted and must never share a label: how many listed doses raise the
@@ -186,14 +199,22 @@ V4_TRIAL_ARMS <- data.frame(m = 20, d = 2.75, T = 26, label = "HYPNO test arm (5
 # low refit support, a published trial arm). rows: v4_regimens()$rows, with column
 # `support` when refit support is shown. hypno_early: HYPNO 55 Gy/20 early BED
 # under the same parameters. data_d_max: largest dose per fraction in the trial data.
+# data_support (tumor_data_support()): when given, dose per fraction and overall time are both checked
+# against the data's range, below as well as above (audit of 2026-12-24, item 6.1). data_d_max alone
+# keeps the earlier upper dose bound.
 v4_summary <- function(rows, standard_T = V4_STANDARD$T, hypno_early = Inf, data_d_max = Inf,
-                       trials = V4_TRIAL_ARMS, support_min = V4_SUPPORT_MIN) {
+                       trials = V4_TRIAL_ARMS, support_min = V4_SUPPORT_MIN, data_support = NULL) {
+  two_sided <- !is.null(data_support)
+  if (!two_sided) data_support <- list(d_min = -Inf, d_max = data_d_max, T_min = -Inf, T_max = Inf)
+  data_d_max <- data_support$d_max
+  # The earlier rule (upper dose bound alone) keeps the earlier columns, so a file written under it replays as written.
+  shape <- function(out) { if (!two_sided) out$outside_time <- NULL; out }
   if (nrow(rows) == 0)
-    return(data.frame(m = integer(), dose = character(), total = character(), T = numeric(),
+    return(shape(data.frame(m = integer(), dose = character(), total = character(), T = numeric(),
                       saved = numeric(), d_di = character(), d_dd = character(),
                       d_early = character(), d_late = character(), models = character(),
-                      support = character(), notes = character(), outside_data = logical(),
-                      above_hypno = logical(), low_support = logical(), trial = character()))
+                      support = character(), notes = character(), outside_data = logical(), outside_time = logical(),
+                      above_hypno = logical(), low_support = logical(), trial = character())))
   has_support <- "support" %in% names(rows)
   out <- do.call(rbind, lapply(split(rows, rows$m), function(x) {
     both <- x$qual_di & x$qual_dd
@@ -201,7 +222,8 @@ v4_summary <- function(rows, standard_T = V4_STANDARD$T, hypno_early = Inf, data
     step <- V4_GRID$d_step
     models <- if (all(both)) "both models" else if (any(both))
       sprintf("both at %s Gy, else %s only", v4_range(x$d[both], step = step), one) else sprintf("%s only", one)
-    outside <- x$d > data_d_max + 1e-9
+    outside <- x$d > data_d_max + 1e-9 | x$d < data_support$d_min - 1e-9
+    out_time <- x$T[1] > data_support$T_max + 1e-9 | x$T[1] < data_support$T_min - 1e-9
     hot <- x$bed_early > hypno_early + 1e-9
     low <- if (has_support) x$support < support_min - 1e-12 else rep(FALSE, nrow(x))
     trial <- paste(trials$label[trials$m == x$m[1] & trials$T == x$T[1] &
@@ -210,6 +232,7 @@ v4_summary <- function(rows, standard_T = V4_STANDARD$T, hypno_early = Inf, data
     notes <- c(
       if (all(outside)) "outside trial data" else if (any(outside))
         sprintf("outside trial data above %.2f Gy", data_d_max),
+      if (out_time) sprintf("overall time outside trial data (%g-%g days)", data_support$T_min, data_support$T_max),
       if (any(hot)) sprintf("acute > HYPNO from %.2f Gy", min(x$d[hot])),
       if (any(low)) sprintf("support < %d%% at %s Gy", round(100 * support_min), v4_range(x$d[low], step = step)),
       if (nzchar(trial)) trial)
@@ -222,11 +245,11 @@ v4_summary <- function(rows, standard_T = V4_STANDARD$T, hypno_early = Inf, data
                  if (lo == hi) sprintf("%d%%", lo) else sprintf("%d–%d%%", lo, hi)
                } else "",
                notes = paste(notes, collapse = "; "),
-               outside_data = any(outside), above_hypno = any(hot), low_support = any(low), trial = trial)
+               outside_data = any(outside), outside_time = out_time, above_hypno = any(hot), low_support = any(low), trial = trial)
   }))
   out <- out[order(-out$m), , drop = FALSE]
   rownames(out) <- NULL
-  out
+  shape(out)
 }
 
 # Long table for the main-page plot: for each fraction number and endpoint, the

@@ -114,6 +114,9 @@ build_scenario <- function(p, ref, anchor, search, context, analysis = "candidat
   code$changed_since_load <- !identical(code$files, now$files)
   sc$code <- code
   sc$context <- context
+  # Descriptive, outside the ID, like the context. Absent when the tumor data cannot be read here.
+  rng <- if (exists("tumor_range_record", mode = "function")) tryCatch(tumor_range_record(), error = function(e) NULL)
+  if (!is.null(rng)) sc$tumor_data_range <- rng
   sc
 }
 
@@ -491,6 +494,9 @@ rerun_scenario <- function(sc, exact = TRUE) {
   } else {
     do.call(suggest_regimens, c(list(p = v$p, ref = v$ref, anchor = v$anchor), v$args))
   }
+  # The flag columns need R/uncertainty.R (the tumor data's range). A session that loaded only the four
+  # modules named by the instructions of earlier versions still replays, without those columns.
+  if (exists("add_range_flags", mode = "function") && !is.null(sc$tumor_data_range)) out <- add_range_flags(out, v$ref)
   if (!is.null(v$migration)) attr(out, "migration") <- v$migration
   if (!exact) attr(out, "reanalysis") <- list(recorded_id = sc$scenario_id, id = scenario_id(id_normal(sc)),
                                               note = "not a replay: the settings were rerun as given, under the new ID")
@@ -500,10 +506,10 @@ rerun_scenario <- function(sc, exact = TRUE) {
 # The lines every file's instructions use to load the calculator (audit of 2026-12-24, item 5.3). The
 # candidate and agreement instructions omitted R/uncertainty.R, which holds the trial-count fit's loader,
 # so a file made with that fit could not be rerun from its own instructions.
+# Each code line is one complete R statement, indented by two spaces, so the block can be run line by line.
 RERUN_SOURCE_LINES <- c(
-  "To rerun in R, start R in the app folder (the one that holds app.R), with the packages jsonlite, digest and zip installed:",
-  "  for (f in c('bed_models', 'schedule', 'uncertainty', 'oar', 'export', 'v4_home', 'v4_export'))",
-  "    source(sprintf('R/%s.R', f), encoding = 'UTF-8')")
+  "To rerun in R from the app folder (the one that holds app.R; packages jsonlite, digest and zip installed):",
+  "  for (f in c('bed_models', 'schedule', 'uncertainty', 'oar', 'export', 'v4_home', 'v4_export')) source(sprintf('R/%s.R', f), encoding = 'UTF-8')")
 
 export_readme <- function(sc, id) {
   agree <- identical(sc$analysis, "agreement")
@@ -534,6 +540,9 @@ export_readme <- function(sc, id) {
     "  option, the boundary minus the cell-kill BED),",
     "qual_di / qual_dd whether that model credits the regimen,",
     "beyond_precedent d above 3.1 Gy, the largest fraction size among the app's benchmark regimens.",
+    "outside_dose / outside_time: the regimen's dose per fraction or overall time is outside the observed range of the",
+    "  tumor data (bounds in scenario.json, tumor_data_range). ref_outside_dose / ref_outside_time: the same for the",
+    "  comparison. outside_observed_range: any of the four. Inside both ranges does not mean the combination was observed.",
     "Empty cells (NA) mean 'not available', never zero. A negative difference is a valid value.",
     "A tumor difference is not available under a model when the comparison's or the candidate's tumor BED",
     "is not positive under that model (or DD is unavailable). The early value is treated by model: under",
@@ -615,6 +624,7 @@ uncertainty_scenario <- function(s, variant, tox_source, search = NULL, oar = NU
                       "drawn from the toxicity prior (ab_cord, ab_oar); the tab's values are not used",
                     oar_version = OAR_VERSION,
                     constraints_sha256 = if (is.null(oar$constraints_sha256)) constraints_sha256() else oar$constraints_sha256),
+             tumor_data_range = tumor_range_record(),
              uncertainty = list(
                variant = variant,
                draws = lapply(f, function(x) list(file = x, sha256 = man$files[[x]]$sha256, n_draws = man$files[[x]]$n_draws)),
@@ -700,6 +710,11 @@ validate_uncertainty_scenario <- function(sc, draws_dir = DRAWS_DIR, exact = TRU
     replay_fail("uncertainty version 3.2 files (app 4.7.0 and earlier) came from a search that screened the grid with a subset of the draws and ",
                 "could miss a qualifying dose, and they recorded the joint share for both models only, whatever criterion the page showed. ",
                 "They are not replayed. Run the analysis again in the app; the file's own numbers are unchanged and remain a record of that version.")
+  if (identical(uv, "3.3"))
+    replay_fail("uncertainty version 3.3 files (app 4.8.0) are not replayed. With maximum-dose organ limits applied and the organ α/β drawn, ",
+                "every draw was compared with the first draw's limit; a search on a calendar other than Monday, five fractions a week, could ",
+                "date its candidates on that default; and a 'best' dose could be listed with no evaluable draw. Run the analysis again in the app. ",
+                "The file's tumor rows (BED differences and their shares) do not depend on these and remain a record of that version.")
   if (!identical(uv, UNCERTAINTY_VERSION)) replay_fail("uncertainty version '", paste(uv, collapse = ","), "' is not this calculator's (", UNCERTAINTY_VERSION, ").")
   if (!identical(as.character(sc$schema_version), SCHEMA_VERSION)) replay_fail("schema version '", sc$schema_version, "' is not ", SCHEMA_VERSION, ".")
   if (!identical(as.character(sc$equation_version), EQUATION_VERSION)) replay_fail("equation version '", sc$equation_version, "' is not ", EQUATION_VERSION, ".")
@@ -842,7 +857,7 @@ rerun_uncertainty <- function(sc, part = c("summary", "search", "control"), draw
     attr(regs, "calendar") <- regimen_calendar(v$reg)
     td <- tumor_deltas(regs, v$ref, v$di, v$dd)
     tox <- toxicity_ok_draws(regs, v$ref, v$tx, v$limits, if (is.null(v$oar_fun)) NULL else v$oar_fun(regs, v$tx))
-    return(add_display(summarize_draws(regs, td, tox, v$threshold), v$display))
+    return(add_display(add_range_flags(summarize_draws(regs, td, tox, v$threshold), v$ref), v$display))
   }
   if (is.null(v$search)) replay_fail("this file records no search (none was run with these settings).")
   s <- v$search
@@ -904,6 +919,9 @@ write_uncertainty_zip <- function(file, sc, summary, search_full = NULL, control
                "share_joint (= share_joint_both) requires both tumor models and every limit, draw by draw; share_joint_di and",
                "share_joint_dd require one model. selected_criterion and share_joint_selected give the one the page showed.",
                "n_invalid_early counts draws whose early BED or early baseline was not evaluable; they count as failures.",
+               "outside_dose / outside_time (outside_data in the search file): the regimen's dose per fraction or overall time is outside",
+               "the observed range of the tumor data; ref_outside_dose / ref_outside_time: the same for the comparison;",
+               "outside_observed_range: any of the four. Bounds: scenario.json, tumor_data_range.",
                "scenario.json records the draws files (SHA-256), toxicity prior and seed, limits, threshold,",
                "the applied organ limits and, when the search was run with exactly these settings, the search.",
                if (is.null(search_full)) "No search is included: none was run with exactly these settings." else
@@ -914,11 +932,11 @@ write_uncertainty_zip <- function(file, sc, summary, search_full = NULL, control
                if (!is.null(search_full)) "scenario.json, result$search: what the search did to the grid, filter by filter (counts), and why nothing was listed, if so.",
                RERUN_SOURCE_LINES,
                "  sc <- jsonlite::fromJSON('scenario.json')       # the path to the extracted file",
-               "The replay is refused if any recorded version or assumption differs, or if the file's ID is not the ID of its",
-               "contents. rerun_uncertainty(sc, exact = FALSE) runs changed settings on purpose as a new analysis.",
                "  rerun_uncertainty(sc)                   # evaluated_regimen_summary.csv",
                if (!is.null(search_full)) "  rerun_uncertainty(sc, part = 'search')  # search_with_neighbors.csv",
                if (!is.null(control)) "  rerun_uncertainty(sc, part = 'control') # conditional_control.csv",
+               "The replay is refused if any recorded version or assumption differs, or if the file's ID is not the ID of its",
+               "contents. rerun_uncertainty(sc, exact = FALSE) runs changed settings on purpose as a new analysis.",
                if (!is.null(control)) paste("conditional_control.csv: change in tumor control (percentage points) from the stated baseline, which is the user's",
                                             "assumption for the comparison at one endpoint and follow-up time. Not a forecast for a patient.")),
              file.path(dir, "README.txt"))

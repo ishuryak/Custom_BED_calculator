@@ -498,7 +498,7 @@ test_that("in the app: the late scenario table and the two main-page sensitivity
     for (v in c("-6.75", "-0.53", "-0.66", "+5.56")) expect_match(lt, v, fixed = TRUE)
     hs <- text_of(output$home_sensitivity)
     expect_match(hs, "13 × 3.65, 14 × 3.45, 15 × 3.30, 16 × 3.15, 17 × 3.00", fixed = TRUE)
-    expect_match(hs, "63 of the doses listed now stay listed at every value shown", fixed = TRUE)
+    expect_match(hs, "63 of the 69 doses listed now stay listed at every value", fixed = TRUE)   # 4.8.1 wording
     for (v in c("0 of 69", "10 of 69", "19 of 69", "2 of 69", "38 of 69", "45 of 69")) expect_match(hs, v, fixed = TRUE)
     session$setInputs(home_details = FALSE)
     expect_false(grepl("13 × 3.65", text_of(output$home_sensitivity), fixed = TRUE))
@@ -515,5 +515,5 @@ test_that("the main list states where its tumor evidence comes from, and the ear
   src <- paste(readLines(file.path(app_abs, "app.R"), encoding = "UTF-8"), collapse = "\n")
   expect_match(src, 'TUMOR_EVIDENCE_NOTE, "HPV status, tumor volume', fixed = TRUE)
   expect_false(grepl("shortening treatment may gain less", src, fixed = TRUE))
-  expect_identical(APP_VERSION, "4.8.0"); expect_identical(UNCERTAINTY_VERSION, "3.3"); expect_identical(OAR_VERSION, "3.3")
+  expect_identical(APP_VERSION, "4.8.1"); expect_identical(UNCERTAINTY_VERSION, "3.4"); expect_identical(OAR_VERSION, "3.4")   # 4.8.1
 })

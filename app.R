@@ -1082,7 +1082,7 @@ server <- function(input, output, session) {
                                                 tol = if (identical(input$early_mode, "reference")) checked("tol_early") else 0,
                                                 chemo = isTRUE(input$chemo), anchor = anchor())
   no_limit <- function(b) {
-    s <- empty_suggestions()
+    s <- add_range_flags(empty_suggestions(), NULL)
     attr(s, "reason") <- paste0("early_limit_", b$code)
     attr(s, "reason_text") <- sprintf(paste("The early-toxicity limit is not available: %s. No search was run and no file is offered.",
                                             "Tumor and late values on Check a regimen are unaffected.%s"), b$reason,
@@ -1102,7 +1102,7 @@ server <- function(input, output, session) {
     args <- search_args()
     args$oar <- NULL
     args$oar_check <- oar_search()
-    s <- do.call(suggest_regimens, c(list(p = params(), ref = ref(), anchor = anchor()), args))
+    s <- add_range_flags(do.call(suggest_regimens, c(list(p = params(), ref = ref(), anchor = anchor()), args)), ref())
     list(s = s, cap = args$early_cap, late_cap = args$late_cap, blocked = FALSE)
   })
   suggestions <- reactive(search()$s)
@@ -1174,9 +1174,10 @@ server <- function(input, output, session) {
                `Early EQD2` = s$eqd2_early, `Late EQD2` = s$eqd2_late,
                `Early limit minus regimen` = s$early_slack, `Late limit minus regimen` = s$late_slack,
                flag = ifelse(s$beyond_precedent, "yes", ""),
-               `Outside the tumor data` = ifelse(outside_tumor_dose(s$d), "yes", ""),
+               range = tumor_range_label(s),
                `Next dose step would exceed` = s$next_step, check.names = FALSE)
     names(out)[names(out) == "flag"] <- PRECEDENT_HEADER
+    names(out)[names(out) == "range"] <- RANGE_HEADER
     for (k in c("DI", "DD", "early", "late")) {
       u <- switch(k, DI = , DD = bed_unit(p$ab), early = bed_unit(p$ab_e), late = bed_unit(p$ab_l))
       names(out)[names(out) == sprintf("Δ %s BED", k) | names(out) == sprintf("Δ BED %s", k)] <-
@@ -1298,8 +1299,8 @@ server <- function(input, output, session) {
   agreement <- reactive({
     b <- early_basis(agree_ref())
     if (!b$usable) return(no_limit(b))
-    do.call(agreement_regimens, c(list(p = params(), ref = agree_ref(), anchor = agree_anchor(),
-                                       margin = agree_threshold()), agree_args()))
+    add_range_flags(do.call(agreement_regimens, c(list(p = params(), ref = agree_ref(), anchor = agree_anchor(),
+                                                   margin = agree_threshold()), agree_args())), agree_ref())
   })
 
   output$agree_note <- renderUI({
@@ -1356,8 +1357,8 @@ server <- function(input, output, session) {
                `Ends before DI onset` = ifelse(a$before_di_onset, "yes", "no"),
                `Early BED` = sprintf("%.2f %s", a$bed_early, bed_unit(p$ab_e)),
                `Late BED` = sprintf("%.2f %s", a$bed_late, bed_unit(p$ab_l)),
-               flag = ifelse(a$beyond_precedent, "yes", ""),
-               check.names = FALSE) |> (\(x) { names(x)[names(x) == "flag"] <- PRECEDENT_HEADER; x })()
+               flag = ifelse(a$beyond_precedent, "yes", ""), range = tumor_range_label(a),
+               check.names = FALSE) |> (\(x) { names(x)[names(x) == "flag"] <- PRECEDENT_HEADER; names(x)[names(x) == "range"] <- RANGE_HEADER; x })()
   }, striped = TRUE, bordered = TRUE)
 
   scenario_agree <- reactive({
@@ -1483,7 +1484,7 @@ server <- function(input, output, session) {
     p <- params(); an <- anchor()
     dd <- if (identical(p$dd_mode, "fitted")) "DD values entered directly (not calibrated)" else sprintf("DD calibrated at %s", regimen_text(an))
     sup <- tumor_data_support()
-    rng_txt <- tumor_range_text(r$d, r$T, sup)
+    rng_txt <- both_range_text(r, rf, sup)
     extrap <- if (length(rng_txt)) tags$div(tags$strong("Extrapolation: "), paste0(paste(rng_txt, collapse = "; "), "."))
     div(class = "alert alert-primary", style = "padding:0.45rem 0.8rem; margin-bottom:0.5rem;",
         tags$strong("Evaluating "), regimen_text(r), tags$strong(" against "), regimen_text(rf),
@@ -1493,6 +1494,12 @@ server <- function(input, output, session) {
                  actionLink("banner_early", "Change the early-toxicity model on the main page")), extrap)
   })
 
+  # The evaluated regimen's and the comparison's range texts (audit of 2026-12-24, item 6.1: the comparison
+  # was not checked, so 20 x 2.4 Gy against a 55-day comparison showed no warning).
+  both_range_text <- function(r, rf, sup = tumor_data_support()) {
+    cmp <- tumor_range_text(rf$d, rf$T, sup)
+    c(tumor_range_text(r$d, r$T, sup), if (length(cmp)) paste("comparison:", cmp))
+  }
   limit_values <- reactive({
     ta <- tox_args(); rf <- ref(); p <- params()
     r0 <- compute_all(rf$m, rf$d, rf$T, p, anchor(), regimen_calendar(rf))
@@ -1594,10 +1601,11 @@ server <- function(input, output, session) {
 
   output$report_notes <- renderUI({
     r <- regimen(); sup <- tumor_data_support()
+    rng_txt <- both_range_text(r, ref(), sup)
     tagList(
-      if (length(tumor_range_text(r$d, r$T, sup)))
-        div(class = "alert alert-warning", paste0(paste(tumor_range_text(r$d, r$T, sup), collapse = "; "),
-                                                  ": tumor BEDs here are extrapolations beyond the trials the models were fitted to.")),
+      if (length(rng_txt))
+        div(class = "alert alert-warning", paste0(paste(rng_txt, collapse = "; "),
+                                                  ": tumor BED differences here are extrapolations beyond the trials the models were fitted to.")),
       if (isTRUE(tryCatch(any(oar()$table$entered), error = function(e) FALSE)))
         helpText(oar_coverage_text(oar()$coverage)),
       helpText("The refit column uses its own fitted parameters. It does not show uncertainty around the preset selected in Model settings."),
@@ -1709,7 +1717,7 @@ server <- function(input, output, session) {
     dr <- v4_draws()
     if (is.null(dr)) invalidateLater((V4_DRAWS_RETRY_SEC + 1) * 1000)
     mg <- home()$margins
-    r <- main_compute(home_params(), anchor(), dr, data_support$d_max, margins = mg)
+    r <- main_compute(home_params(), anchor(), dr, data_support, margins = mg)
     sc <- main_scenario(home_params(), anchor(), dr, data_support, code = CODE_AT_LOAD, margins = mg)
     list(r = r, sc = sc, id = main_id(sc))
   })
@@ -1923,15 +1931,35 @@ server <- function(input, output, session) {
     x <- home_points()
     if (nrow(x) == 0) return(NULL)
     p <- home_params(); h <- home()
-    sens <- tryCatch(v4_ab_sensitivity(p, anchor(), margins = h$margins), error = function(e) NULL)
+    # A failed sensitivity run is reported as unavailable, never as a table of zero survivors (audit item 6.2).
+    sens <- tryCatch(v4_ab_sensitivity(p, anchor(), margins = h$margins), error = function(e) e)
     lt <- v4_late_scenario_counts(x, ab_l = p$ab_l, margins = h$margins)
-    ab_tab <- if (!is.null(sens)) {
+    span <- function(lo, hi, f) ifelse(is.na(lo), "–", sprintf(f, lo, hi))
+    ab_block <- if (inherits(sens, "error"))
+      tags$p(tags$b("How the list depends on the tumor α/β."), " This comparison could not be computed with the current settings (",
+             conditionMessage(sens), "), so no sensitivity result is shown.") else {
       t <- sens$table
-      data.frame(`Tumor α/β (Gy)` = sprintf("%g%s", t$ab, ifelse(t$ab == sens$base, " (in use)", "")),
-                 `Doses listed` = t$n_pairs, Fractions = sprintf("%d–%d", t$m_min, t$m_max), `Highest Gy per fraction` = sprintf("%.2f", t$d_max),
-                 `Both models / DI only / DD only` = sprintf("%d / %d / %d", t$n_both, t$n_di_only, t$n_dd_only),
+      ab_tab <- data.frame(`Tumor α/β (Gy)` = sprintf("%g%s", t$ab, ifelse(t$ab == sens$base, " (in use)", "")),
+                 `Doses listed` = t$n_pairs, Fractions = span(t$m_min, t$m_max, "%d–%d"),
+                 `Highest Gy per fraction` = ifelse(is.na(t$d_max), "–", sprintf("%.2f", t$d_max)),
+                 `Both models / DI only / DD only` = mapply(v4_models_text, t$n_both, t$n_di_only, t$n_dd_only, t$dd_available),
+                 `DD model at this α/β` = mapply(v4_dd_state_text, t$dd_status, t$c_over_alpha),
                  `No longer listed` = ifelse(t$n_lost == 0, "none", sprintf("%d: %s", t$n_lost, t$lost)),
                  `Newly listed` = ifelse(t$n_added == 0, "none", sprintf("%d: %s", t$n_added, t$added)), check.names = FALSE)
+      other <- t[t$ab != sens$base, , drop = FALSE]
+      tagList(
+        tags$p(tags$b("How the list depends on the tumor α/β."), sprintf(paste(
+          "Each row repeats the prescription-level screen at the stated tumor α/β. The table shows which dose and fraction pairs",
+          "change compared with your setting, and the DD column reports whether the DD model was available there. Only the tumor",
+          "α/β changes: even for the Withers rule the numerical DI rate is held fixed, and new settings in Model settings can",
+          "also change that rate. %s Across the other values shown, %d to %d doses are no longer listed and %d to %d are newly",
+          "listed; %d of the %d doses listed now stay listed at every value. These runs test sensitivity to the model",
+          "assumptions at single values (%s Gy); they are not estimates, and they are not a new fit of the trials."),
+          if (sens$recalibrated) "A calibrated DD model is calibrated again at the same anchor for each value; where that has no solution, DD is not available and tests nothing." else
+            "The DD model's constants were entered directly and stay fixed; changing the tumor α/β still changes its cell-kill term, its onset time and its result.",
+          min(other$n_lost), max(other$n_lost), min(other$n_added), max(other$n_added),
+          length(sens$survive_all), t$n_pairs[t$ab == sens$base], paste(V4_TUMOR_AB_SCENARIOS[-1], collapse = ", "))),
+        div(style = "overflow-x:auto;", static_table(ab_tab)))
     }
     late_tab <- data.frame(Assumption = ifelse(lt$active, paste(lt$scenario, "(in use)"), lt$scenario),
                            `α/β (Gy)` = sprintf("%g", lt$b), `Time term (Gy EQD2 per day after day 21)` = sprintf("%g", lt$k),
@@ -1940,19 +1968,12 @@ server <- function(input, output, session) {
     names(late_tab)[5:6] <- c(sprintf("Doses more than +%g Gy EQD2 above the standard", lt$fixed_eqd2[1]),
                               sprintf("Doses above the list's late allowance (+%g Gy of BED) restated at that α/β", h$margins$late))
     helpText(
-      tags$p(tags$b("How the list depends on the tumor α/β."), sprintf(paste(
-        "The list is rebuilt with each value and everything else unchanged%s. Higher values remove the largest fractions",
-        "and add a few doses near 2 Gy. %d of the doses listed now stay listed at every value shown. The values above",
-        "%g Gy (%s) lie inside published confidence ranges for the tumor α/β; they are sensitivity settings, not",
-        "estimates this calculator endorses."),
-        if (!is.null(sens) && sens$recalibrated) "; the DD model is calibrated again at the same anchor for each value" else
-          "; the DD model's values were entered directly and are not recalibrated",
-        if (is.null(sens)) 0L else length(sens$survive_all), V4_TUMOR_AB_SCENARIOS[1],
-        paste(V4_TUMOR_AB_SCENARIOS[-1], collapse = ", "))),
-      if (!is.null(ab_tab)) div(style = "overflow-x:auto;", static_table(ab_tab)),
+      ab_block,
       tags$p(tags$b("How the late comparison depends on the late model."), paste(
         "The list uses one late α/β and no time term (first row). The other rows restate every listed dose under a low",
-        "late α/β, under a loss of late tolerance in shorter courses, and under both. The two count columns answer different",
+        "late α/β, under a loss of late tolerance in shorter courses, and under both. The third row always uses α/β 3 Gy",
+        "with the time term, so when the late α/β in use is not 3 Gy it differs from the first row in two things. The last",
+        "two rows include a time correction on the EQD2 scale. The two count columns answer different",
         "questions and should not be compared with each other: the first uses one fixed difference in EQD2, the second",
         "restates the list's own allowance at each α/β (with a time term this is a hypothetical comparison that no limit",
         "of the calculator uses). These are stress tests of a prescription-level comparison, not estimates of injury.")),
@@ -2021,7 +2042,8 @@ server <- function(input, output, session) {
     hy <- hypno_early()
     sup <- if ("support" %in% names(x)) x$support else rep(NA_real_, nrow(x))
     note <- vapply(seq_len(nrow(x)), function(k) paste(c(
-      if (x$d[k] > data_support$d_max + 1e-9) "outside trial data",
+      if (isTRUE(x$outside_dose[k])) "outside trial data",
+      if (isTRUE(x$outside_time[k])) sprintf("overall time outside trial data (%g-%g days)", data_support$T_min, data_support$T_max),
       if (x$bed_early[k] > hy + 1e-9) "acute > HYPNO",
       if (is.finite(sup[k]) && sup[k] < V4_SUPPORT_MIN - 1e-12) sprintf("support < %d%%", round(100 * V4_SUPPORT_MIN))),
       collapse = ", "), "")
@@ -2076,8 +2098,11 @@ server <- function(input, output, session) {
     for (k in c("auto_T", "ref_auto_T")) updateCheckboxInput(session, k, value = v[[k]])
     go_to("Check a regimen")
     showNotification(sprintf(paste("Check a regimen: %d × %.2f Gy against 35 × 2 Gy, tumor threshold %s,",
-                                   "early limit = standard + %g, late limit = standard + %g. The custom search, the both-model",
-                                   "screen, Uncertainty and Organs at risk keep their own criteria."),
+                                   "early limit = standard + %g, late limit = standard + %g. These shared settings (regimen,",
+                                   "comparison, calendar, tumor threshold and the two allowances) now also apply to the custom search,",
+                                   "the both-model screen and Uncertainty, so an earlier uncertainty search is no longer shown. Ranking,",
+                                   "the required share, the draws, organ settings and explicit overrides are not changed, and organ doses",
+                                   "typed in Gy must be confirmed again for the new regimen."),
                              ok$m, ok$d, v4_neg(mg$tumor), mg$early, mg$late), duration = 8)
   })
 

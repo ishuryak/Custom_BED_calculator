@@ -65,6 +65,7 @@ main_scenario <- function(p, anchor, draws, data_domain = tumor_data_support(), 
   code$changed_since_load <- !identical(code$files, now$files)
   sc$code <- code
   sc$context <- context
+  sc$tumor_data_range <- tumor_range_record(data_domain)   # descriptive, outside the ID: all four bounds
   sc
 }
 
@@ -76,13 +77,26 @@ main_id <- function(sc) {
 
 # The main list for given inputs: every qualifying point (with support when
 # draws are given) and the summary rows.
-main_compute <- function(p, anchor, draws, data_d_max, margins = V4_MARGINS) {
+# data: tumor_data_support(), or (earlier callers) the largest dose per fraction alone.
+main_compute <- function(p, anchor, draws, data, margins = V4_MARGINS) {
+  sup <- if (is.list(data)) data else list(d_min = -Inf, d_max = data, T_min = -Inf, T_max = Inf)
   h <- v4_regimens(p, anchor, margins = margins)
   pts <- h$rows
+  if (is.list(data)) {      # each point's own flags, two-sided, against the standard as comparison (audit item 6.1)
+    fl <- tumor_range_flags(pts$d, pts$T, h$standard, sup)
+    for (k in names(fl)) pts[[k]] <- fl[[k]]
+  }
   if (!is.null(draws) && nrow(pts) > 0) pts$support <- v4_refit_support(pts, draws$di, draws$dd, margin = margins$tumor)
   hy <- comparator_presets()$hypno_test
   hypno_early <- compute_all(hy$m, hy$d, hy$T, p, anchor, regimen_calendar(hy))$bed_early
-  list(points = pts, summary = v4_summary(pts, hypno_early = hypno_early, data_d_max = data_d_max),
+  # The two sensitivity tables of the Details view, at full precision, so a file holds them and a replay
+  # recomputes them (audit of 2026-12-24, item 6.3): they used to exist on the page only.
+  sens <- if (is.list(data)) list(
+    tumor_ab = tryCatch({ t <- v4_ab_sensitivity(p, anchor, margins = margins)$table; t$base <- t$ab == p$ab; t }, error = function(e) NULL),
+    late = if (nrow(pts) > 0) v4_late_scenario_counts(pts, ab_l = p$ab_l, margins = margins))
+  list(points = pts, sensitivity = sens,
+       summary = if (is.list(data)) v4_summary(pts, hypno_early = hypno_early, data_support = sup) else
+         v4_summary(pts, hypno_early = hypno_early, data_d_max = data),
        reason = h$reason)
 }
 
@@ -100,6 +114,9 @@ main_readme <- function(sc, id) {
     "points.csv: every qualifying (fractions, dose) point at full precision: absolute BEDs (bed_*), changes",
     "  from the standard (d_*; NA where a model is not usable), qual_di / qual_dd, and support (share of the",
     "  refit draws meeting the tumor condition under either model; absent when the draws were unavailable).",
+    "  outside_dose / outside_time: the dose per fraction or overall time is outside the observed range of the tumor",
+    "  data (bounds in scenario.json, tumor_data_range); ref_outside_*: the same for the standard; outside_observed_range:",
+    "  any of the four. Inside both ranges does not mean that the combination of dose and time was observed.",
     "summary.csv: the rows of the main page (one per number of fractions), with the ranges as displayed.",
     "  Ranges are the lowest and highest values over the doses kept, not uncertainty intervals.",
     "scenario.json: every input, the DD calibration, the draws files used for support (SHA-256), versions.",
@@ -109,6 +126,9 @@ main_readme <- function(sc, id) {
     RERUN_SOURCE_LINES,
     "  sc <- jsonlite::fromJSON('scenario.json', simplifyVector = TRUE); r <- main_rerun(sc)",
     "  r$points and r$summary match points.csv and summary.csv. Refused if a version, input or draws file differs.",
+    "sensitivity_tumor_ab.csv and sensitivity_late.csv: the two tables of the Details view at full precision (settings in",
+    "  scenario.json, sensitivity). r$sensitivity$tumor_ab and r$sensitivity$late recompute them. They are stress tests of",
+    "  the model assumptions, not estimates, and they change no listed dose.",
     "",
     "Model outputs for trial design and hypothesis generation, not treatment recommendations.")
 }
@@ -124,9 +144,19 @@ write_main_zip <- function(file, sc, r) {
   on.exit(unlink(dir, recursive = TRUE))
   utils::write.csv(r$points, file.path(dir, "points.csv"), row.names = FALSE, na = "NA")
   utils::write.csv(r$summary, file.path(dir, "summary.csv"), row.names = FALSE, na = "NA")
+  files <- c("points.csv", "summary.csv", "scenario.json", "README.txt")
+  for (k in names(r$sensitivity)) if (!is.null(r$sensitivity[[k]])) {
+    f <- sprintf("sensitivity_%s.csv", k)
+    utils::write.csv(r$sensitivity[[k]], file.path(dir, f), row.names = FALSE, na = "NA")
+    files <- c(files, f)
+  }
+  sc$sensitivity <- list(version = "1", tumor_ab_values = V4_TUMOR_AB_SCENARIOS, late_low_ab = LATE_SCENARIO_LOW_AB,
+                         late_time_term_gy_eqd2_per_day = LATE_SCENARIO_K, late_fixed_difference_gy_eqd2 = 3,
+                         rule = "each tumor alpha/beta: the list rebuilt with only that value changed; late rows: the listed doses restated, classified before rounding",
+                         files = as.list(setdiff(files, c("points.csv", "summary.csv", "scenario.json", "README.txt"))))
   writeLines(enc2utf8(as.character(scenario_json(sc))), file.path(dir, "scenario.json"), useBytes = TRUE)
   writeLines(main_readme(sc, id), file.path(dir, "README.txt"))
-  zip::zip(file, files = c("points.csv", "summary.csv", "scenario.json", "README.txt"), root = dir)
+  zip::zip(file, files = files, root = dir)
   invisible(id)
 }
 
@@ -188,7 +218,19 @@ validate_main_scenario <- function(sc, draws_loader = function() list(di = load_
 # Exact rerun of a main export: the same points, summary and support.
 main_rerun <- function(sc, ...) {
   v <- validate_main_scenario(sc, ..., exact = TRUE)
-  main_compute(v$p, v$anchor, v$draws, sc$data_domain$d_max, margins = v$margins)
+  main_compute(v$p, v$anchor, v$draws, main_data(sc), margins = v$margins)
+}
+# The data range a main file is replayed with: the installed data's (validate_main_scenario() has checked
+# that it is the file's data). A file of 4.8.1 on records all four bounds; they must be the installed ones.
+main_data <- function(sc, data_domain = tumor_data_support()) {
+  rec <- sc$tumor_data_range
+  # A file of 4.8.0 or earlier has no such record: it is replayed with the rule it was written under (the
+  # upper dose bound alone), so its points and summary come back with the columns the file holds.
+  if (is.null(rec)) return(sc$data_domain$d_max)
+  if (!isTRUE(all.equal(c(unlist(rec$dose_per_fraction_gy), unlist(rec$overall_time_days)),
+                                         c(data_domain$d_min, data_domain$d_max, data_domain$T_min, data_domain$T_max), tolerance = 1e-12)))
+    replay_fail("its recorded dose and time range of the tumor data differs from this calculator's, so the notes could differ.")
+  data_domain
 }
 
 # Intentional recomputation of a main scenario whose inputs were edited (not a replay).
@@ -197,7 +239,7 @@ main_rerun <- function(sc, ...) {
 main_recompute <- function(sc, ...) {
   sc$analysis_id <- NULL
   v <- validate_main_scenario(sc, ..., exact = FALSE)
-  r <- main_compute(v$p, v$anchor, v$draws, sc$data_domain$d_max, margins = v$margins)
+  r <- main_compute(v$p, v$anchor, v$draws, main_data(sc), margins = v$margins)
   attr(r, "analysis_id") <- main_id(sc)
   r
 }

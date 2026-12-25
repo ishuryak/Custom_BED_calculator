@@ -225,7 +225,7 @@ main_roundtrip <- function(p, anchor = a0, draws, context = list()) {
   old <- setwd(app_abs); on.exit(setwd(old))
   dom <- tumor_data_support()
   sc <- main_scenario(p, anchor, draws, dom, context = context)
-  r <- main_compute(p, anchor, draws, dom$d_max)
+  r <- main_compute(p, anchor, draws, dom)
   z <- tempfile(fileext = ".zip"); out <- tempfile("main_unzip_")
   write_main_zip(z, sc, r)
   utils::unzip(z, exdir = out)
@@ -322,7 +322,7 @@ test_that("F08: the page offers the main-list download", {
     f <- output$home_download
     expect_true(file.exists(f))
     files <- utils::unzip(f, list = TRUE)$Name
-    expect_setequal(files, c("points.csv", "summary.csv", "scenario.json", "README.txt"))
+    expect_setequal(files, c("points.csv", "summary.csv", "scenario.json", "README.txt", "sensitivity_tumor_ab.csv", "sensitivity_late.csv"))   # 4.8.1: the Details tables
     out <- tempfile(); utils::unzip(f, exdir = out)
     expect_equal(nrow(utils::read.csv(file.path(out, "points.csv"))), 60)
     expect_equal(nrow(utils::read.csv(file.path(out, "summary.csv"))), 15)

@@ -31,8 +31,15 @@
 # unit, and an Eclipse table exactly one absolute dose and one volume column; a DVH needs its source
 # plan's prescription and number of fractions and an explicit choice between a review of that plan and
 # a projection. Percent-of-prescription searches are unchanged, so 3.1 and 3.2 searches still replay.
-OAR_VERSION <- "3.3"
-OAR_REPLAYABLE_VERSIONS <- c("3.1", "3.2", "3.3")
+# 3.4 (audit of 2026-12-24, sections 2 and 3): every draw is compared with its own converted limit (3.3
+# reused the first draw's limit for every draw); a value equal to a strict limit has one status
+# everywhere; the HYHOPE bands use the source's operators at both cut points; a dose-file header is
+# validated whole; the source plan's dose and fractions are bounded; an uploaded curve needs an explicit
+# confirmation of plan and mapping. With ONE organ alpha/beta (every deterministic search) the limit
+# comparison is the one 3.1 to 3.3 made, so those searches still replay. Uncertainty files are governed
+# by UNCERTAINTY_VERSION, and 3.3 files are refused there.
+OAR_VERSION <- "3.4"
+OAR_REPLAYABLE_VERSIONS <- c("3.1", "3.2", "3.3", "3.4")
 NEAR_FRACTION <- 0.05          # "within 5% of" the converted limit
 LQ_POINT_DOSE_FLAG_GY <- 5     # dose per fraction above which a point-dose conversion is flagged
 

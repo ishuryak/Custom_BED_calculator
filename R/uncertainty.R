@@ -22,7 +22,12 @@
 # could discard a dose that qualifies on all draws, item 2.5); a regimen or baseline whose early BED
 # cannot be evaluated gives unavailable toxicity shares, never zero (2.1); Fowler's model needs a
 # positive baseline before the tolerance (2.2); DI-only and DD-only joint shares are recorded (2.4).
-UNCERTAINTY_VERSION <- "3.3"
+# 3.4 (audit of 2026-12-24): organ limits are compared draw by draw (2.1); the search carries its
+# candidate calendar on every chunk (4.1); meets_toxicity and rankable are separate, and a joint-share
+# "best" needs at least one draw evaluable under both models (5.2); an executed search with no row is a
+# typed result; the comparison's dose and time flags are recorded (6.1); replay checks the recorded ID
+# and the derived fields (5.4). The draws are unchanged.
+UNCERTAINTY_VERSION <- "3.4"
 DRAWS_MIN_VERSION <- "3.2"
 DRAWS_DIR <- "draws"
 UNC_VARIANT_KEYS <- c("primary", "paper_restrictions")
@@ -56,6 +61,41 @@ tumor_range_text <- function(d, T, sup = tumor_data_support()) {
   c(if (outside_tumor_dose(d, sup)) sprintf("%g Gy per fraction is outside the tumor data (%g-%g Gy per fraction)", d, sup$d_min, sup$d_max),
     if (outside_tumor_time(T, sup)) sprintf("%g days is outside the tumor data (%g-%g days overall)", T, sup$T_min, sup$T_max))
 }
+
+# The flags of a set of regimens and of their comparison, from one place (audit of 2026-12-24, item 6.1):
+# every page, table and file uses these five columns, so a comparison outside the data is flagged as well
+# as a candidate, and overall time as well as dose. outside_observed_range is their OR. "Inside" means
+# inside each marginal range; it does not mean that the combination of dose and time was observed.
+tumor_range_flags <- function(d, T, ref = NULL, sup = tumor_data_support()) {
+  n <- length(d)
+  f <- data.frame(outside_dose = outside_tumor_dose(d, sup), outside_time = outside_tumor_time(T, sup),
+                  ref_outside_dose = rep(!is.null(ref) && outside_tumor_dose(ref$d, sup), n),
+                  ref_outside_time = rep(!is.null(ref) && outside_tumor_time(ref$T, sup), n))
+  f$outside_observed_range <- f$outside_dose | f$outside_time | f$ref_outside_dose | f$ref_outside_time
+  f
+}
+# The same flags in words, one text per row ("" when inside all four).
+tumor_range_label <- function(f) {
+  part <- function(x, txt) ifelse(x, txt, NA_character_)
+  m <- cbind(part(f$outside_dose, "dose per fraction"), part(f$outside_time, "overall time"),
+             part(f$ref_outside_dose, "comparison dose per fraction"), part(f$ref_outside_time, "comparison overall time"))
+  if (nrow(m) == 0) return(character())
+  apply(m, 1, function(r) paste(r[!is.na(r)], collapse = "; "))
+}
+# Adds the five columns to a table of regimens (columns d, T), keeping its attributes; an attached
+# "feasible" table gets them too.
+add_range_flags <- function(x, ref, sup = tumor_data_support()) {
+  put <- function(y) { f <- tumor_range_flags(y$d, y$T, ref, sup); for (k in names(f)) y[[k]] <- f[[k]]; y }
+  x <- put(x)
+  if (!is.null(attr(x, "feasible"))) attr(x, "feasible") <- put(attr(x, "feasible"))
+  x
+}
+# The four bounds as recorded in a file.
+tumor_range_record <- function(sup = tumor_data_support()) list(
+  file = sup$file, dose_per_fraction_gy = c(sup$d_min, sup$d_max), overall_time_days = c(sup$T_min, sup$T_max),
+  rule = "outside when below the lowest or above the highest value among the fitted trial arms; bounds inclusive",
+  meaning = "observed marginal ranges of the tumor data; a regimen inside both can still have little joint support")
+RANGE_HEADER <- "Outside the observed dose or time range of the tumor data"
 
 # The trial-fit point scenario as a complete tumor profile (draws/refit_point_values.json,
 # written by fit/export_draws.py). Returns list(ok, values, dd_values, summary, why); ok is
@@ -490,9 +530,13 @@ conditional_control <- function(td, alpha_di, alpha_dd, tcp0_percent, margin = N
   }
   out <- rbind(one(td$delta_di, alpha_di, "DI (refit): evaluated regimen"),
                one(td$delta_dd, alpha_dd, "DD (calibrated to DI): evaluated regimen"))
-  if (!is.null(margin) && is.finite(margin) && margin != 0)
+  # The margin row is hypothetical: a difference of exactly `margin` Gy under every DI draw's alpha,
+  # whatever the evaluated regimen does. A margin of zero is shown as what it is, no change (audit of
+  # 2026-12-24, item 6.3): the row used to be dropped at zero while the page still described it.
+  if (!is.null(margin) && is.finite(margin))
     out <- rbind(out, one(matrix(margin, 1, length(alpha_di)), alpha_di,
-                          sprintf("Illustration of the margin: a tumor BED difference of exactly %+g Gy", margin)))
+                          sprintf("Hypothetical illustration of the margin: a tumor BED difference of exactly %s Gy",
+                                  if (margin == 0) "0" else sprintf("%+g", margin))))
   out
 }
 
@@ -592,9 +636,14 @@ uncertain_search <- function(ref, di, dd, tx, limits, threshold = 0, rule = "min
   s$meets_toxicity <- !is.na(s$share_tox) & s$share_tox >= tox_share_min - 1e-12
   s$rankable <- is.finite(s$score) & (rule != "share_joint" | s$n_valid_both > 0)
   s$eligible <- s$meets_toxicity & s$rankable
-  sup <- tumor_data_support()
-  s$outside_data <- outside_tumor_dose(s$d, sup)
-  s$outside_time <- outside_tumor_time(s$T, sup)
+  # outside_data is the candidate's dose per fraction (its name since 4.8.0); the comparison's two flags
+  # and the OR of all four follow (audit item 6.1).
+  fl <- tumor_range_flags(s$d, s$T, ref)
+  s$outside_data <- fl$outside_dose
+  s$outside_time <- fl$outside_time
+  s$ref_outside_dose <- fl$ref_outside_dose
+  s$ref_outside_time <- fl$ref_outside_time
+  s$outside_observed_range <- fl$outside_observed_range
   best <- s[s$eligible, , drop = FALSE]
   best <- best[order(best$m, -best$score, best$d), , drop = FALSE]
   best <- best[!duplicated(best$m), , drop = FALSE]
@@ -615,11 +664,13 @@ SEARCH_COLUMNS <- list(
               "min_q10", "share_di", "share_dd", "share_both", "share_tox", "share_joint", "share_joint_di", "share_joint_dd",
               "share_joint_both", "score"),
   character = "tox_status",
-  logical = c("meets_toxicity", "rankable", "eligible", "outside_data", "outside_time"))
+  logical = c("meets_toxicity", "rankable", "eligible", "outside_data", "outside_time", "ref_outside_dose", "ref_outside_time",
+              "outside_observed_range"))
 SEARCH_COLUMN_ORDER <- c("m", "d", "T", "n_draws", "di_q025", "di_q10", "di_median", "di_q90", "di_q975", "dd_q025", "dd_q10",
   "dd_median", "dd_q90", "dd_q975", "min_q10", "share_di", "share_dd", "share_both", "n_invalid_di", "n_invalid_dd", "n_valid_both",
   "share_tox", "share_joint", "share_joint_di", "share_joint_dd", "share_joint_both", "n_invalid_early", "tox_status", "score",
-  "meets_toxicity", "rankable", "eligible", "outside_data", "outside_time")
+  "meets_toxicity", "rankable", "eligible", "outside_data", "outside_time", "ref_outside_dose", "ref_outside_time",
+  "outside_observed_range")
 empty_search_frame <- function() {
   cols <- unlist(lapply(names(SEARCH_COLUMNS), function(type) setNames(rep(list(vector(type, 0)), length(SEARCH_COLUMNS[[type]])), SEARCH_COLUMNS[[type]])),
                  recursive = FALSE)
@@ -632,7 +683,7 @@ search_counts <- function(grid, listed, n_before_days) list(
   early_limit_evaluable = sum(!is.na(grid$share_tox)), meets_toxicity = sum(grid$meets_toxicity),
   tumor_evaluable = sum(grid$n_valid_both > 0), rankable = sum(grid$rankable),
   meets_toxicity_and_rankable = sum(grid$eligible), listed = as.integer(listed),
-  outside_tumor_data = sum(grid$outside_data | grid$outside_time))
+  outside_tumor_data = sum(grid$outside_observed_range))
 
 # The reason a search listed nothing, in words, from its counts (NULL when it listed something).
 search_reason_text <- function(reason, counts) {

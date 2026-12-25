@@ -312,7 +312,7 @@ test_that("R6: each analysis tab names its own comparison, anchor and numerical 
     expect_true(grepl("55.87 Gy₁₀ (HYPNO 55 Gy/20, fixed)", sc, fixed = TRUE))
     expect_true(grepl("110.00 Gy₃ (comparison 110.00 + 0)", sc, fixed = TRUE))
     ac <- output$agree_context$html
-    expect_true(grepl("Comparison: 20 × 2.75 Gy in 26 days (override: HYPNO test arm)", ac, fixed = TRUE))
+    expect_true(grepl("Comparison: 20 × 2.75 Gy in 26 days on its own calendar (5 fractions/week, starting Monday; override: HYPNO test arm)", ac, fixed = TRUE))   # 4.8.1: the calendar is named)
     expect_true(grepl("105.42 Gy₃ (comparison 105.42 + 0)", ac, fixed = TRUE))
     expect_true(grepl("at least 1 day saved", ac, fixed = TRUE))
     expect_true(grepl("at least 7 days saved", sc, fixed = TRUE))

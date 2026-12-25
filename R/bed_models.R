@@ -8,7 +8,7 @@
 # All max(0, x) terms use the same smooth version as the v1 website,
 # log(1 + exp(3x)) / 3, so v1 and v2 agree at the v1 defaults.
 
-APP_VERSION <- "4.8.0"
+APP_VERSION <- "4.8.1"
 EQUATION_VERSION <- "3.0"  # 2.2 + optional fitted DD model (own alpha, rate, onset constant)
 # Selection rules (filtering, validity, ranking), versioned apart from the
 # equations. 2.5: one validity rule for search, sensitivity and agreement.
@@ -214,11 +214,14 @@ early_is_relative <- function(p) identical(p$early_model, "fitted")
 # One line naming the early-toxicity model and the values actually used (review R8 of version 4.6).
 early_model_text <- function(p) {
   if (early_is_relative(p))
-    return(sprintf(paste("Early toxicity: trial-count fit (research model %s; mucosal α/β %.2f Gy, time-loss rate %.2f",
-                         "Gy of BED per day from day %g, %g-hour repair; posterior medians)"),
+    # Only the first two values were estimated; the onset day and the repair half-time are fixed
+    # assumptions of the fit (audit of 2026-12-24, section 8.1).
+    return(sprintf(paste("Early toxicity: trial-count fit (research model %s; estimated, posterior medians: mucosal α/β %.2f Gy and",
+                         "time-loss rate %.2f Gy of BED per day; fixed assumptions: onset day %g and %g-hour repair half-time)"),
                    p$early_model_id, p$ab_e, p$r_e, p$Tk_e, p$h_e))
-  sprintf("Early toxicity: Fowler 2003 values (mucosal α/β %g Gy, α %g per Gy, doubling time %.3g days, onset day %g)",
-          p$ab_e, p$alpha_e, log(2) / p$lambda_e, p$Tk_e)
+  own <- isTRUE(all.equal(c(p$ab_e, p$alpha_e, p$lambda_e, p$Tk_e), c(10, 0.35, log(2) / 2.5, 7)))
+  sprintf("Early toxicity: %s (mucosal α/β %g Gy, α %g per Gy, doubling time %.3g days, onset day %g)",
+          if (own) "Fowler 2003 values" else "Fowler form, edited parameters", p$ab_e, p$alpha_e, log(2) / p$lambda_e, p$Tk_e)
 }
 
 # BED unit for a tissue alpha/beta: Gy with a subscript for the conventional
@@ -345,7 +348,7 @@ LATE_SCENARIO_K <- 0.29
 late_scenario_eqd2 <- function(m, d, T, b, k = 0) m * d * (b + d) / (b + 2) - k * pmax(0, T - LATE_SCENARIO_ONSET)
 late_scenarios <- function(r, ref, ab_l = 3, tol_bed = NULL) {
   sc <- data.frame(
-    scenario = c("Active setting", "Low α/β (historical severe bone endpoint)", "Time term (shorter course, less late tolerance)",
+    scenario = c("Active setting", "Low α/β (historical severe bone endpoint)", "α/β 3 Gy plus a time term (shorter course, less late tolerance)",
                  "Combined exploratory scenario (synthetic)"),
     b = c(ab_l, LATE_SCENARIO_LOW_AB, 3, LATE_SCENARIO_LOW_AB), k = c(0, 0, LATE_SCENARIO_K, LATE_SCENARIO_K),
     active = c(TRUE, FALSE, FALSE, FALSE), stringsAsFactors = FALSE)

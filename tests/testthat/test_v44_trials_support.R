@@ -185,7 +185,7 @@ test_that("a main-list export with changed limits replays exactly", {
     mg <- list(tumor = 3, early = 4, late = 6)
     sc <- main_scenario(p, anchor, draws, dom, margins = mg)
     expect_identical(sc$margins, mg); expect_equal(sc$support$margin, 3)
-    r <- main_compute(p, anchor, draws, dom$d_max, margins = mg)
+    r <- main_compute(p, anchor, draws, dom, margins = mg)
     expect_identical(r$points[, c("m", "d")], v4_regimens(p, anchor, margins = mg)$rows[, c("m", "d")])
     zf <- tempfile(fileext = ".zip"); write_main_zip(zf, sc, r)
     ex <- tempfile(); utils::unzip(zf, exdir = ex)

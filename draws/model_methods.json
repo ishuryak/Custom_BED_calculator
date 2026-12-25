@@ -103,7 +103,7 @@
  },
  "schema": "model-methods-1",
  "sources": {
-  "R/uncertainty.R": "5a984b5e223640940b0630e7d4d945a7ada9e093965ac128334412ddb46bb384",
+  "R/uncertainty.R": "0367a7590c2ff2f9516755b310660b2efaaa6aef1a23fe2a65c7d534eff4e1e6",
   "data/refit_trials_2026_10_25c_main.csv": "51ed5d8a2cc60acb86feb2ca694132ed775c797f0e64afccc14714517caa8409",
   "docs/development/2026_11_10_early_toxicity/step5_review/overdispersed/U02/diagnostics.json": "6d13e2180d811ef455a7c0c8146ac663e4acfd0c1e513b36aca1a4a3eec21469",
   "docs/development/2026_11_10_early_toxicity/step5_review/overdispersed/U02/manifest.json": "a97c175c9d685c665f86fef35d24c5a6500585ed20c199e93d35f6efe6bac2c0",
