@@ -92,8 +92,8 @@ def sha_file(p):
 
 def load(path=None):
     """Arm rows, fitting units, and the Stan data shared by all variants.
-    BED_LQ uses fraction components when the file has them (total_dose_gy, sum_d2_gy2),
-    else n x d and n x d^2."""
+    BED_LQ uses fraction components when the file has those columns (total_dose_gy, sum_d2_gy2),
+    and then requires them on every row. A file with neither column uses n x d and n x d^2."""
     rows = list(csv.DictReader(open(path or DATA, encoding="utf-8")))
     refs = [r["ref_no"] for r in rows]
     trials = sorted(set(refs), key=refs.index)
@@ -101,7 +101,21 @@ def load(path=None):
     tcp = [float(r["tcp_actual_pct"]) / 100 for r in rows]
     d = [float(r["dose_per_fraction_gy"]) for r in rows]
     n = [float(r["n_fractions"]) for r in rows]
-    has = all(r.get("total_dose_gy") not in (None, "") and r.get("sum_d2_gy2") not in (None, "") for r in rows)
+    comp = ("total_dose_gy", "sum_d2_gy2")
+    has = any(c in rows[0] for c in comp)
+    if has:
+        # A file that has either component column must give both on every row. One blank cell used to
+        # switch every arm to n x d, which silently misstates arms with more than one fraction size.
+        for i, r in enumerate(rows, 2):
+            for c in comp:
+                v = r.get(c)
+                try:
+                    ok = v not in (None, "") and math.isfinite(float(v)) and float(v) > 0
+                except ValueError:
+                    ok = False
+                if not ok:
+                    raise ValueError(f"{path or DATA} line {i} ({r.get('first_author', '?')}): {c} is {v!r}; "
+                                     "a file with fraction-component columns needs a finite positive value on every row")
     dsum = [float(r["total_dose_gy"]) for r in rows] if has else [a * b for a, b in zip(n, d)]
     d2sum = [float(r["sum_d2_gy2"]) for r in rows] if has else [a * b * b for a, b in zip(n, d)]
     ev = [(k * x, k * x * x, T) for _, k, x, T in REGIMENS]

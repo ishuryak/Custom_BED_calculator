@@ -685,3 +685,16 @@ Stored outputs equal a fresh run: `::test_stored_outputs_equal_a_fresh_run`. Rea
 | `window_row` accepted any reference although its late dose is defined for 70 Gy in 35 fractions | a call with the HYPNO control arm returned a row | `::test_window_row_refuses_another_reference` | raises `ValueError` |
 
 Verification, 2026-12-25: `python3 -m pytest tests/python/test_shortened_schedules.py -q` (count in the commit message). Reasoning: `docs/development/2026_12_25_shortened_schedules_analysis.md`, section "Second revision".
+
+### 2026-12-26: shortened-schedules analysis and the trial-table loader, after a review (local branch `shortened_schedules_2026_12_25`, not deployed)
+
+**What moves:** nothing in the calculator and no stored result. All ten files in `tools/shortened_schedules/output/` are byte-identical after a full rerun, and the Stan data hash of the main fit is unchanged (`30caa604...` recomputed and recorded). `draws/model_methods.json` changes in one line, the recorded hash of `fit/fit_refit.py`.
+
+| What was wrong | Proof it was real | Test (confirmed to fail on the code before the change) | Verification |
+|---|---|---|---|
+| `fit_refit.load` used n × d and n × d² for every arm when one `total_dose_gy` or `sum_d2_gy2` cell was blank | with one blank cell in the main table the loader returned no error, and sum d² of arms with two fraction sizes moved by up to 0.84 Gy² | `tests/python/test_fit_refit_components.py::test_one_bad_component_cell_is_refused` (6 cases), `::test_one_missing_component_column_is_refused` (7 failed with the change reverted) | `python3 -m pytest tests/python/test_fit_refit_components.py -q`: 9 passed. A file with neither column still uses n × d (`::test_file_without_either_column_uses_n_times_d`) |
+| A likelihood checkpoint was reused because the file existed, and its stored score was returned | a stored score of 999 was written to the result table | `tests/python/test_shortened_schedules_2026_12_26.py::test_checkpoints_are_verified_before_reuse` (both scripts) | 46 refits under the new format reproduce both tables exactly |
+| The overall-time comparison scored archives with missing values | a missing rate was counted as "tumor effect not preserved", a missing gate flag passed | `::test_incomplete_archives_are_refused` (4 cases) | rerun on the real archives gives the identical file |
+| The profile figure drew a smoothed simulation of the prior of λ + g | the curve started at its peak, where the exact density is 0.116 of the peak | `::test_prior_of_lambda_plus_g_is_the_exact_density` | figure regenerated and read |
+
+Verification, 2026-12-26, at the revision of this commit: `python3 -m pytest tests/python/test_shortened_schedules.py tests/python/test_shortened_schedules_2026_12_26.py tests/python/test_fit_refit_components.py -q` gives 45 passed, 1 skipped (27 passed, 1 skipped at `564baa4`). The whole Python suite: `python3 -m pytest tests/python -q` gives 429 passed, 2 skipped. The R tests were not run, because no R file changed. Reasoning: `docs/development/2026_12_25_shortened_schedules_analysis.md`, section "Third revision".

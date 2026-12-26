@@ -76,3 +76,16 @@ Decision by Igor Shuryak on 2026-12-25: implement the review of the revised manu
 Not done: Bayesian refits with changed overall times for single trials, and the guard on the sum of squared fraction sizes in `fit/fit_refit.py` (fit code of the calculator, left for a calculator release).
 
 Tests: `tests/python/test_shortened_schedules.py`, 28 tests (6 added). The same tests ran red against the previous revision of this folder (missing functions and files), and the copies of the scripts are byte-identical to those of the manuscript repository.
+
+## Third revision, 2026-12-26: safeguards after a review of the analysis
+
+**What moves:** no result. Every output file is byte-identical after a full rerun.
+
+A review of the analysis and of its unpublished write-up reproduced all ten output files and recommended keeping the fits. It found four places where the code could accept a wrong input without a message. Igor Shuryak asked on 2026-12-26 to implement the review, with local commits only.
+
+- **Loader of the trial table (`fit/fit_refit.py::load`).** The fraction components were used only when every row had both, otherwise every arm fell back to n × d. Options: (a) keep the fallback and print a warning, (b) require both values on every row whenever either column exists, and keep the fallback only for a file with neither column. Chosen: (b), because a warning in a long fit log is not read and the 2018 table (no component columns) must still load. The Stan data hash of the main fit was recomputed after the change and equals the recorded one, so no stored fit is affected. `draws/model_methods.json` was rebuilt because it records the hash of this file.
+- **Checkpoints of the likelihood refits.** A record now holds the fit only, with an identity (data, stored full-data fit, reduced design, code, support, starts, seed) and a digest. It is reused only when all match and the optimum is verified again on the current design. Scores are recomputed at every run, so a new scored schedule never needs a refit and a stored score is never read. Considered and not chosen: including the script hash in the identity, which would force 46 refits for a change of a comment.
+- **Overall-time comparison.** Each conditional file is checked before any arithmetic (non-empty, finite, a true gate flag, distinct samples, matching parent).
+- **Profile figure.** The prior of λ + g is drawn from its exact density.
+
+Cost: the 46 refits took about 3 minutes on 8 workers. Tests: `tests/python/test_shortened_schedules_2026_12_26.py` (the same tests run in the manuscript repository) and `tests/python/test_fit_refit_components.py`. Not done: the weekday-start diagnostic for RTOG 83-13 suggested in the review, which is exploratory.

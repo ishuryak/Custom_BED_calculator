@@ -109,7 +109,7 @@
   "docs/development/2026_11_10_early_toxicity/step5_review/overdispersed/U02/manifest.json": "a97c175c9d685c665f86fef35d24c5a6500585ed20c199e93d35f6efe6bac2c0",
   "draws/draws_manifest.json": "2e95b631131a68d28abf6344680b8df2a5162172fa68dc38ac01764a7c7727eb",
   "draws/early_fit_manifest.json": "0c0f68498f45b1f67ffcdf84e1f26efc20118dc090c150aac3d80d546d118cb8",
-  "fit/fit_refit.py": "18050219303177fa2de03f3f6a94aa5462a57e67a0bde9103827d3b4410309bf",
+  "fit/fit_refit.py": "afffafd9de7358526193ac8cf18a592f43c78fa7eeef308c3a5e62ed1c4daeff",
   "fit/output_refit_2026_10_25c_main/dd_calibrated_onset7_n1000/identity.json": "cb3a6ebe8dca6acdf7df540039887d7d41520c7b0b1c66138321eb1e7285d702",
   "fit/output_refit_2026_10_25c_main/di_primary/identity.json": "ac4d0726c75cb7143e3d814af0f37c001b1393855bcc57591880700d454dcf6a",
   "fit/stan/dd_cal.stan": "82a444b0c4743893efc4726ef5d20b174a50fdbe8393a81c91f9c8205d5a360a",

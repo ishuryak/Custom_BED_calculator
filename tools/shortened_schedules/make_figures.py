@@ -26,7 +26,7 @@ def fig_design(out):
     W, H = 4.3, 1.95
     xs = [0.2, 5.35, 10.5]
     y1, y2, y3 = 7.25, 4.2, 0.35
-    box(xs[0], y1, W, H, "Tumor control\n19 randomized trials,\n45 arms, 8,279 patients,\nno concurrent\nchemotherapy", "#DCEBF7")
+    box(xs[0], y1, W, H, "Tumor control\n19 randomized trials\n(21 fitting units), 45 arms,\n8,279 patients, no\nconcurrent chemotherapy", "#DCEBF7")
     box(xs[1], y1, W, H, "Severe acute mucositis\n22 randomized trials,\n51 arms,\n6,042 patients", "#DCEBF7")
     box(xs[2], y1, W, H, "Late effects\nNot fitted to trials:\nassumed α/β of 3 Gy\n(2 to 4.5 Gy),\nno time factor", "#DCEBF7")
     box(xs[0], y2, W, H, "Two tumor models\nLinear-quadratic dose\nminus repopulation with\nfixed onset or dose-\ndependent onset", "#FBEBCB")
@@ -34,7 +34,7 @@ def fig_design(out):
     box(xs[2], y2, W, H, "Late model\nLinear-quadratic dose\nin 2-Gy equivalents,\ntwo sensitivity scenarios", "#FBEBCB")
     box(xs[0], y3, W, H, "Named shorter schedules\nscored on three endpoints\nagainst 70 Gy in 35\nfractions over 47 days", "#D9F0E6")
     box(xs[1], y3, W, H, "Dose limits for 15 to 35\nfractions: tumor-equivalent\ndose against the late\nand acute limits", "#D9F0E6")
-    box(xs[2], y3, W, H, "Checks\nRemoval of single trials,\noverall times used in fitting,\nHYPNO trial (not fitted)", "#D9F0E6")
+    box(xs[2], y3, W, H, "Checks\nRemoval of single trials,\noverall times used in fitting,\nHYPNO compared with\nprimary fits", "#D9F0E6")
     for x in xs:
         arrow(x + W / 2, y1 - 0.06, x + W / 2, y2 + H + 0.06)
     ym = (y2 + y3 + H) / 2
@@ -44,16 +44,21 @@ def fig_design(out):
         arrow(x + W / 2, ym, x + W / 2, y3 + H + 0.06)
     p = os.path.join(out, "Figure1_design.png"); fig.savefig(p, dpi=600, bbox_inches="tight"); plt.close(fig); return p
 
+def lam_plus_g_prior(x):
+    """Exact prior density of lambda + g: lognormal (median 0.1, log standard deviation 1.5) plus an independent
+    uniform on 0.0046 to 0.021, which is the difference of two lognormal distribution functions over the width."""
+    F = stats.lognorm(s=1.5, scale=0.1).cdf
+    return (F(np.asarray(x, float) - 0.0046) - F(np.asarray(x, float) - 0.021)) / (0.021 - 0.0046)
+
+
 def fig_profiles(repo, out):
     gdir = os.path.join(repo, "fit", "output_frequentist", "tumor_matched_f0e067bed39d276d", "profiles")
     comp = json.load(open(os.path.join(repo, "fit", "output_frequentist", "comparison", "comparison.json")))["models"]["tumor_matched"]
     post = {r["target"]: r["posterior"] for r in comp["rows"]}
-    rng = np.random.default_rng(20261225)
-    lam_g_prior = rng.lognormal(np.log(0.1), 1.5, 200000) + rng.uniform(0.0046, 0.021, 200000)
     panels = [("ab", "Tumor α/β (Gy)", True, stats.lognorm(0.354, scale=10).pdf),
               ("Tk", "Repopulation onset $T_k$ (days)", False, stats.truncnorm(-2.8, 3.2, loc=28, scale=10).pdf),
               ("g", "Background growth $g$ (per day)", False, stats.uniform(0.0046, 0.021 - 0.0046).pdf),
-              ("lam_plus_g", "λ + $g$ (per day)", False, None)]
+              ("lam_plus_g", "λ + $g$ (per day)", False, lam_plus_g_prior)]
     fig, axes = plt.subplots(2, 2, figsize=(12.5, 9.6))
     for ax, (t, label, logx, pdf), tag in zip(axes.flat, panels, "ABCD"):
         d = json.load(open(os.path.join(gdir, t + ".json")))
@@ -65,11 +70,7 @@ def fig_profiles(repo, out):
         ax.axvspan(lo, hi, color=ORANGE, alpha=0.25, label="Posterior 95% interval and median")
         ax.axvline(med, color=ORANGE, lw=2.2)
         xs = np.geomspace(c[:, 0].min(), c[:, 0].max(), 600) if logx else np.linspace(c[:, 0].min(), c[:, 0].max(), 600)
-        if pdf is None:
-            keep = lam_g_prior[lam_g_prior < c[:, 0].max() * 1.5]
-            dens = stats.gaussian_kde(keep[:20000])(xs)
-        else:
-            dens = pdf(xs)
+        dens = pdf(xs)
         ax.plot(xs, -8 + 8 * dens / dens.max(), color=GREEN, lw=2.2, label="Prior density (rescaled)")
         ax.set_ylim(-8, 0.6)
         if logx: ax.set_xscale("log")
@@ -96,6 +97,8 @@ def fig_window(window_csv, out):
                         label="Same tumor effect, 95% interval")
         ax.plot(w["n"], w[f"D_tumor_{tag}"], color=BLUE, lw=2.6, marker="o", ms=4.5, label="Same tumor effect, median")
         ax.plot(w["n"], w["U61"], color="#CC0000", lw=2.2, ls="--", marker="s", ms=4, label="Upper dose limit")
+        big = w.loc[(w["n"] < 35) & (w["U61"] / w["n"] > 2.55), "n"]       # upper limit above the largest fitted fraction size
+        ax.axvline(big.max() + 0.5, color="0.3", ls=":", lw=1.8)
         for n, D, lab, off in pts:
             ax.plot(n, D, "o", ms=9, mfc="white", mec="black", mew=2.2, zorder=5)
             ax.annotate(lab, (n, D), xytext=off, textcoords="offset points", fontsize=12.5, fontweight="bold", va="center")

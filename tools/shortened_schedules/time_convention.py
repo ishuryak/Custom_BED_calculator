@@ -7,9 +7,10 @@ replacements and four alternative exposure assumptions for single arms.
 Usage: python3 time_convention.py APP_DIR OUT_DIR [N_RANDOM_STARTS]
   APP_DIR  checkout of the calculator repository (fit/frequentist and the trial table)
   OUT_DIR  receives time_convention_likelihood.csv, the modified trial tables (time_variants/) and
-           one checkpoint per fit (time_checkpoints/). A checkpoint is reused only when its identity
-           (trial table, stored full-data fit, variant, starts, seed, fitting code, this script and
-           the scored schedules) matches the current run.
+           one checkpoint per fit (time_checkpoints/). A checkpoint holds the fit, never the scores, and
+           is reused only when its record is whole, its identity (trial table, stored full-data fit, the
+           modified design, starts, seed, fitting code) matches the current run and its optimum is
+           verified again on that design. Scores are recomputed from the parameters at every run.
   N_RANDOM_STARTS  random starts per fit besides the deterministic and the warm start (default 15,
            the policy of influence_tumor.py)
 
@@ -23,7 +24,7 @@ test; the result then goes to time_convention_subset.csv). One line is printed p
 import os
 for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_v, "1")
-import csv, json, sys, time
+import csv, json, sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 
@@ -56,7 +57,8 @@ def modify(rows, case):
                 or (case == "planned_or_derived_times" and not delivered)):
             r["total_time_days"] = r["T_nominal_days"]
         if case == "jackson_weighted" and fam == "Jackson" and arm.startswith("Twice"):
-            # 31 of 41 patients received 66 Gy in 33 fractions of 2 Gy, the last 10 received 62.8 Gy
+            # protocol allocation used as a proxy: 31 of 41 patients were assigned 66 Gy in 33 fractions of 2 Gy and the
+            # last 10 were assigned 62.8 Gy (sum of squared fraction sizes 119.84 Gy2). Completion is not assumed.
             r.update(total_dose_gy=(31 * 66 + 10 * 62.8) / 41, sum_d2_gy2=(31 * 132 + 10 * 119.84) / 41)
         if case in ("eortc22811_42_fractions", "eortc22811_45_fractions") and fam == "EORTC22811" and arm.startswith("MFD"):
             n = 42 if "42" in case else 45
@@ -75,14 +77,6 @@ def fit_case(app, out, case, kind, index, n_random):
     import fit_ml as ml
     warnings.filterwarnings("ignore", category=RuntimeWarning)   # far trial points overflow; the optimum is rechecked below
     src, frozen_path = os.path.join(app, it.DATA), os.path.join(app, it.FROZEN)
-    ident = dict(data_sha256=it.sha(src), frozen_sha256=it.sha(frozen_path), case=case, n_random=n_random, seed=SEED + index,
-                 code=ml.code_digest(), script=it.sha(os.path.abspath(__file__)), targets=[list(t) for t in it.targets()])
-    ck = os.path.join(out, "time_checkpoints", case + ".json")
-    if os.path.exists(ck):
-        with open(ck) as h:
-            old = json.load(h)
-        if old.get("identity") == json.loads(json.dumps(ident)) and old.get("complete"):
-            return old["row"], True
     rows = list(csv.DictReader(open(src, encoding="utf8")))
     new, idx = modify(rows, case)
     if kind == "family" and not (idx and all(rows[i]["first_author"] == case for i in idx)):
@@ -90,10 +84,7 @@ def fit_case(app, out, case, kind, index, n_random):
     if kind == "control" and idx:
         raise ValueError("the control changed the trial table")
     path = os.path.join(out, "time_variants", case + ".csv")
-    with open(path, "w", encoding="utf8", newline="") as h:
-        w = csv.DictWriter(h, fieldnames=list(rows[0]))
-        w.writeheader()
-        w.writerows(new)
+    it.write_csv_atomic(path, new, list(rows[0]))               # recreated at every run, so a missing or edited copy cannot matter
     base, d = ml.D.tumor_design(src), ml.D.tumor_design(path)
     frozen = json.load(open(frozen_path))
     if base["design_sha256"] != frozen["design_sha256"]:
@@ -104,35 +95,19 @@ def fit_case(app, out, case, kind, index, n_random):
     if sorted(moved.tolist()) != sorted(idx):
         raise ValueError(f"{case}: the design changed in other arms than the trial table")
     model = ml.Model("tumor", "matched", d)
-    fit = ml.multistart(model, np.random.default_rng(SEED + index), n_random, extra_starts=[model.pack(frozen["theta"])])
-    with np.errstate(all="raise"):
-        ll, grad = model.loglik_grad(np.array(fit["x"]), 40)
-    if not (fit["converged"] and fit["n_ties"] >= 2 and fit["pgrad"] < 1e-3 and fit["quad_change"] < 1e-6
-            and np.isfinite(grad).all() and abs(ll - fit["ll"]) < 1e-6):
-        raise ArithmeticError(f"{case}: optimum not verified (pgrad {fit['pgrad']:.3g}, {fit['n_ties']} tied starts)")
+    ident = it.fit_identity(ml, app, d, case, n_random, SEED + index)
+    ck = os.path.join(out, "time_checkpoints", case + ".json")
+    fit = it.stored_fit(ck, ident, model, strict_ties=True)
+    reused = fit is not None
+    if not reused:
+        fit = ml.multistart(model, np.random.default_rng(SEED + index), n_random, extra_starts=[model.pack(frozen["theta"])])
+        why = it.optimum_problem(model, fit, strict_ties=True)
+        if why:
+            raise ArithmeticError(f"{case}: optimum not verified, {why}")
+        fit = it.save_fit(ck, ident, fit)
     if case == "control" and abs(fit["ll"] - frozen["ll"]) > 1e-6:
         raise ArithmeticError("the control does not reproduce the stored log-likelihood")
-    t = fit["theta"]
-    a, b, lam, g, tk = t["alpha"], t["ab"], t["lam"], t["g"], t["Tk"]
-    e = lambda D, n, T: D * (1 + D / (n * b)) - (lam * np.logaddexp(0, 3 * (T - tk)) / 3 + g * T) / a  # noqa: E731
-    row = dict(case=case, kind=kind, arms_changed=len(idx), loglik=fit["ll"], alpha=a, ab=b, lam=lam, Tk=tk, g=g,
-               sigma=t["sigma"], eqd2_per_day=(lam + g) / a / (1 + 2 / b))
-    for name, D, m, T in it.targets():
-        row[name] = float(e(D, m, T) - e(70.0, 35, 47))
-    row.update(starts=fit["n_starts"], starts_at_optimum=fit["n_ties"], pgrad=fit["pgrad"],
-               on_limit=",".join(x["parameter"] for x in fit["boundary"]))
-    tmp = ck + ".tmp"
-    with open(tmp, "w") as h:
-        json.dump(dict(identity=ident, row=row, fit=fit, complete=True), h, default=float)
-    for attempt in range(40):                                   # a file-sync client can hold a new file for a moment
-        try:
-            os.replace(tmp, ck)
-            break
-        except PermissionError:
-            if attempt == 39:
-                raise
-            time.sleep(0.5)
-    return row, False
+    return dict(case=case, kind=kind, arms_changed=len(idx), **it.score_fit(fit)), reused
 
 
 def main(app, out, n_random=15):
@@ -166,12 +141,7 @@ def main(app, out, n_random=15):
     if not only and [r["case"] for r in ordered] != [c for c, _ in allc]:
         raise ValueError("the result does not hold exactly the expected variants")
     path = os.path.join(out, "time_convention_subset.csv" if only else "time_convention_likelihood.csv")
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf8", newline="") as h:
-        w = csv.DictWriter(h, fieldnames=list(ordered[0]))
-        w.writeheader()
-        w.writerows(ordered)
-    os.replace(tmp, path)
+    it.write_csv_atomic(path, ordered)
     print("written", path)
 
 
